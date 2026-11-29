@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { toggleMode } from 'mode-watcher';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import type { PageProps } from './$types';
 
@@ -12,8 +14,12 @@
 
 <div class="min-h-screen bg-muted/30">
 	<header class="border-b bg-background">
-		<div class="mx-auto flex h-16 max-w-4xl items-center px-5 sm:px-8">
+		<div class="mx-auto flex h-16 max-w-4xl items-center justify-between gap-4 px-5 sm:px-8">
 			<span class="font-semibold tracking-tight">Anemo Studio</span>
+			<Button variant="outline" size="sm" onclick={toggleMode}>
+				<span class="dark:hidden">Dark mode</span>
+				<span class="hidden dark:inline">Light mode</span>
+			</Button>
 		</div>
 	</header>
 
