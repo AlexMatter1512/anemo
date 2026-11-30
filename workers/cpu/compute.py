@@ -27,8 +27,11 @@ def execute(spec: dict, out: Path, report: Progress) -> dict:
         with open_indexed_media(params["media"]) as media:
             return analyze_motion(media, out, params["settings"], report)
     if step == "export":
-        from .datasets import export_dataset, load_dataset_sources
+        from .datasets import export_azure_dataset, export_dataset, load_dataset_sources
 
+        connection = connection_string()
+        if connection:
+            return export_azure_dataset(params["snapshots"], out, report, connection=connection)
         sources = load_dataset_sources(params["snapshots"])
         return export_dataset(list(sources.values()), out, report)
     raise ValueError(f"Unknown CPU compute step {step}")

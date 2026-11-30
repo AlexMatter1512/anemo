@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from functools import lru_cache
 from uuid import uuid4
 
 import psycopg
@@ -63,7 +64,20 @@ def _project_videos(db: psycopg.Connection[DictRow], project_id: str) -> list[Di
     ).fetchall()
 
 
+@lru_cache(maxsize=256)
+def _trained_validation(checkpoint: str) -> dict | None:
+    return store.read_json(checkpoint.rsplit("/", 1)[0] + "/summary.json").get("validation")
+
+
 def _project_model(row: DictRow) -> dict:
+    checkpoint = row["checkpoint"] or ""
+    origin = "imported" if checkpoint.startswith("models/imports/") else "trained"
+    validation = None
+    if origin == "trained" and "/" in checkpoint:
+        try:
+            validation = _trained_validation(checkpoint)
+        except (FileNotFoundError, store.ArtifactUnavailable):
+            pass
     return {
         "id": row["id"],
         "name": row["name"],
@@ -72,7 +86,8 @@ def _project_model(row: DictRow) -> dict:
         "dataset_ids": json.loads(row["dataset_ids"] or "[]"),
         "metrics": json.loads(row["metrics"] or "{}"),
         "created_at": row["created_at"],
-        "origin": "imported" if (row["checkpoint"] or "").startswith("models/imports/") else "trained",
+        "origin": origin,
+        "validation": validation,
         "group": "custom",
         "format": "pt",
     }

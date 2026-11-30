@@ -21,6 +21,7 @@ from routers.jobs import router as jobs_router
 from routers.models import router as models_router
 from routers.projects import router as projects_router
 from routers.runs import router as runs_router
+from routers.training import router as training_router
 from routers.videos import router as videos_router
 
 
@@ -80,6 +81,7 @@ app.include_router(fish_review_router)
 app.include_router(jobs_router)
 app.include_router(models_router)
 app.include_router(runs_router)
+app.include_router(training_router)
 app.include_router(videos_router)
 
 web_build = Path(__file__).resolve().parents[1] / "web" / "build"

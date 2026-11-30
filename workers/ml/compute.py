@@ -140,6 +140,12 @@ def execute(spec, out, report):
             report,
         )
     if step == "train":
+        connection = azure_storage.connection_string()
+        if connection:
+            from .azure_training import train_azure
+
+            return train_azure(spec["previous"], params["checkpoint"], params["epochs"], out, report, connection=connection)
+
         from .training import train_detector
 
         return train_detector(

@@ -31,6 +31,8 @@ AZURE_OUTPUTS = {
     "track": ("Publishing tracking masks", azure_storage.upload_track),
     "fish_motion": ("Publishing motion analysis", azure_storage.upload_motion),
     "fish_search": ("Publishing fish observations", azure_storage.upload_fish_tracks),
+    "export": ("Publishing training data", azure_storage.upload_dataset_export),
+    "train": ("Publishing trained checkpoint", azure_storage.upload_training),
 }
 
 
@@ -58,13 +60,14 @@ def run(role: str, request: Path) -> int:
         if now - last_report < 0.35 and progress < 1:
             return
         last_report = now
+        finished_step = progress == 1
         if step == "export":
             progress *= 0.1
         elif step == "train":
             progress = 0.1 + 0.9 * progress
         progress_key = f"{base}/progress.json"
         if connection:
-            message = AZURE_OUTPUTS[step][0] if progress == 1 else message
+            message = AZURE_OUTPUTS[step][0] if finished_step else message
             azure_storage.write_json(
                 progress_key,
                 {"progress": 0.9 * progress, "message": message, "status": "running", "step": step,
@@ -95,10 +98,12 @@ def run(role: str, request: Path) -> int:
         else:
             store.write_json(f"{key}/summary.json", summary)
         if step == "export":
-            store.write_json(
-                f"{base}/progress.json",
-                {"progress": 0.1, "message": "Dataset ready · waiting for ML worker", "status": "queued"},
-            )
+            progress = {"progress": 0.1, "message": "Dataset ready · waiting for ML worker", "status": "queued"}
+            progress_key = f"{base}/progress.json"
+            if connection:
+                azure_storage.write_json(progress_key, progress, connection=connection, overwrite=True)
+            else:
+                store.write_json(progress_key, progress)
     except Exception as exc:
         (request.parent / "failure.json").write_text(
             json.dumps({

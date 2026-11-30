@@ -24,8 +24,8 @@ def connection_string() -> str | None:
 
 
 def compute_connection(role: str, step: str) -> str | None:
-    if (role, step) in {("cpu", "import"), ("cpu", "fish_motion"), ("ml", "analysis"), ("ml", "track"),
-                        ("ml", "fish_search")}:
+    if (role, step) in {("cpu", "import"), ("cpu", "fish_motion"), ("cpu", "export"), ("ml", "analysis"),
+                        ("ml", "track"), ("ml", "fish_search"), ("ml", "train")}:
         return connection_string()
     return None
 
@@ -168,6 +168,19 @@ def upload_fish_tracks(out: Path, key: str, summary: dict, *, connection: str) -
         ((f"thumbnails/{image.name}", "image/jpeg") for image in sorted((out / "thumbnails").glob("*.jpg"))),
     )
     upload_attempt(out, key, summary, files, connection=connection)
+
+
+def upload_dataset_export(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    paths = json.loads((out / "files.json").read_text())
+    files = chain(
+        ((name, "image/jpeg" if name.endswith(".jpg") else "application/octet-stream") for name in paths),
+        (("files.json", "application/json"),),
+    )
+    upload_attempt(out, key, summary, files, connection=connection)
+
+
+def upload_training(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    upload_attempt(out, key, summary, (("best.pt", "application/octet-stream"),), connection=connection)
 
 
 def upload_track(out: Path, key: str, summary: dict, *, connection: str) -> None:
