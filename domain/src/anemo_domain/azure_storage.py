@@ -25,7 +25,7 @@ def connection_string() -> str | None:
 
 def compute_connection(role: str, step: str) -> str | None:
     if (role, step) in {("cpu", "import"), ("cpu", "fish_motion"), ("cpu", "export"), ("ml", "analysis"),
-                        ("ml", "track"), ("ml", "fish_search"), ("ml", "train")}:
+                        ("ml", "track"), ("ml", "fish_search"), ("ml", "fish_sam"), ("ml", "train")}:
         return connection_string()
     return None
 
@@ -183,12 +183,20 @@ def upload_training(out: Path, key: str, summary: dict, *, connection: str) -> N
     upload_attempt(out, key, summary, (("best.pt", "application/octet-stream"),), connection=connection)
 
 
-def upload_track(out: Path, key: str, summary: dict, *, connection: str) -> None:
+def _mask_files(out: Path, summary: dict) -> Iterable[tuple[str, str]]:
     masks = sorted((out / "masks").glob("[0-9]*.json"))
     if len(masks) != summary["frame_count"]:
         raise ValueError("Tracking results do not contain the expected frame masks.")
-    files = chain(
+    return chain(
         (("masks.json", "application/json"),),
         ((f"masks/{path.name}", "application/json") for path in masks),
     )
+
+
+def upload_track(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    upload_attempt(out, key, summary, _mask_files(out, summary), connection=connection)
+
+
+def upload_fish_sam(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    files = chain(_mask_files(out, summary), (("boxes.json", "application/json"),))
     upload_attempt(out, key, summary, files, connection=connection)

@@ -31,6 +31,7 @@ AZURE_OUTPUTS = {
     "track": ("Publishing tracking masks", azure_storage.upload_track),
     "fish_motion": ("Publishing motion analysis", azure_storage.upload_motion),
     "fish_search": ("Publishing fish observations", azure_storage.upload_fish_tracks),
+    "fish_sam": ("Publishing fish masks", azure_storage.upload_fish_sam),
     "export": ("Publishing training data", azure_storage.upload_dataset_export),
     "train": ("Publishing trained checkpoint", azure_storage.upload_training),
 }

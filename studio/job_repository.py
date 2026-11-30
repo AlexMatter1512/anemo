@@ -11,7 +11,7 @@ from project_repository import database
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion", "fish_search", "train"}
+SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion", "fish_search", "fish_sam", "train"}
 
 
 class JobConflict(Exception):
@@ -83,6 +83,16 @@ def retry_job(job_id: str) -> DictRow | None:
             stage = fish_builder.JOB_STAGES[job["kind"]]
             if not fish_builder.job_status(db, job, stage, "Retrying the build stage."):
                 raise JobConflict("This build has advanced past the selected job.")
+        elif job["kind"] == "fish_sam":
+            params = json.loads(job["params"])
+            current = db.execute(
+                """SELECT 1 FROM fish_builds JOIN videos ON videos.id=fish_builds.video_id
+                   WHERE fish_builds.id=%s AND fish_builds.revision=%s
+                   AND fish_builds.status IN ('crop_review','empty') AND videos.media_key=%s""",
+                (params["build_id"], params["revision"], params["media"]),
+            ).fetchone()
+            if current is None:
+                raise JobConflict("The fish review changed. Track the current revision.")
 
     logger.info("Job retry queued job_id=%s generation=%s kind=%s", job_id, queued["generation"], job["kind"])
     return queued

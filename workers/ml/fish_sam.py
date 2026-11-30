@@ -3,17 +3,22 @@
 import json
 
 from cpu.datasets import mask_pixel_box
+from cpu.indexed_media import open_indexed_media
+from anemo_domain import azure_storage
 from anemo_domain import store as s
 
-from .tracking import track
+from .tracking import track_indexed
 
 
 def compute(params, out, report):
-    media = s.artifact(params["media"])
-    manifest = json.loads((media / "manifest.json").read_text())
-    first, last = params.get("start_frame", 0), params.get("end_frame", len(manifest["frames"]) - 1)
-    doc = {**s.read_json(params["document"]), "frame_range": [first, last]}
-    summary = track(media, doc, params["mode"], params["frame"], out, report)
+    connection = azure_storage.connection_string()
+    key = params["document"]
+    document = azure_storage.read_json(key, connection=connection) if connection else s.read_json(key)
+    with open_indexed_media(params["media"]) as media:
+        manifest = media.read_manifest()
+        first, last = params.get("start_frame", 0), params.get("end_frame", len(manifest["frames"]) - 1)
+        doc = {**document, "frame_range": [first, last]}
+        summary = track_indexed(manifest, media.stage_frame, doc, params["mode"], params["frame"], out, report)
     indices = range(first, last + 1) if params["mode"] == "propagate" else [params["frame"]]
     boxes = []
     for index in indices:
