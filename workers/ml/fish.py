@@ -11,6 +11,7 @@ from PIL import Image
 from cpu.indexed_media import IndexedMedia, as_indexed_media
 from cpu.media import Progress
 from cpu.motion import _CHART_LIMIT, MotionTimelineWriter, load_timeline, measure_intervals
+from anemo_domain.fish_identification import MODEL_ID
 from anemo_domain.fish_sampling import sample_indices
 
 from .detection import _device, _load_model, _predict_frames, predict_indexed_frames
@@ -18,6 +19,7 @@ from .fish_crops import FishCropTracker
 from .fish_detector import FishDetector, INPUT_SIZE
 
 BIOCLIP = "hf-hub:imageomics/bioclip-2"
+IDENTIFICATION_MODELS = {MODEL_ID: BIOCLIP}
 
 
 def _save(out, filename, result):
@@ -221,12 +223,12 @@ def _score_track(classifier, media, track, embeddings, names, inverse, common):
     }
 
 
-def _classify(media, tracks, settings, device, report):
+def _classify(media, tracks, settings, model, device, report):
     import torch
     from bioclip import TreeOfLifeClassifier
 
     report(0, f"Loading BioCLIP 2 and fish taxonomy on {device}")
-    classifier = TreeOfLifeClassifier(model_str=BIOCLIP, device=device)
+    classifier = TreeOfLifeClassifier(model_str=model, device=device)
     indices, names, inverse, common = _fish_taxa(classifier, settings.get("species_candidates"))
     embeddings = classifier.get_txt_embeddings()
     embeddings = embeddings.index_select(1, torch.tensor(indices, dtype=torch.long, device=embeddings.device))
@@ -235,20 +237,21 @@ def _classify(media, tracks, settings, device, report):
         for i, track in enumerate(tracks, 1):
             predictions.append(_score_track(classifier, media, track, embeddings, names, inverse, common))
             report(i / len(tracks), f"Identified {i} of {len(tracks)} tracks")
-    return {"model": BIOCLIP, "device": device, "candidate_count": len(names), "tracks": predictions}
+    return {"model": model, "device": device, "candidate_count": len(names), "tracks": predictions}
 
 
 def identify_tracks(media: Path | IndexedMedia, tracks: list[dict], out: Path, settings: dict, report: Progress) -> dict:
+    model = IDENTIFICATION_MODELS[settings.get("identification_model_id", MODEL_ID)]
     if not tracks:
-        return _save(out, "species.json", {"model": BIOCLIP, "candidate_count": 0, "tracks": []})
+        return _save(out, "species.json", {"model": model, "candidate_count": 0, "tracks": []})
     device = _device()
     try:
-        result = _classify(media, tracks, settings, device, report)
+        result = _classify(media, tracks, settings, model, device, report)
     except (RuntimeError, NotImplementedError) as exc:
         if device == "cpu" or not any(k in str(exc).lower() for k in ("mps", "metal", "cuda", "out of memory")):
             raise
     else:
         return _save(out, "species.json", result)
     # Exit the handler first so the failed accelerator model can release its memory.
-    result = _classify(media, tracks, settings, "cpu", report)
+    result = _classify(media, tracks, settings, model, "cpu", report)
     return _save(out, "species.json", result)

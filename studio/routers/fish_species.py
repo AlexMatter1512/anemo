@@ -10,6 +10,7 @@ from .fish import Name
 
 router = APIRouter()
 ReviewPolicy = Literal["auto", "auto_confident", "uncertain", "review"]
+IdentificationModel = Literal["bioclip-2"]
 
 
 class CropReview(BaseModel):
@@ -17,6 +18,7 @@ class CropReview(BaseModel):
     selections: dict[str, list[str]] = Field(default_factory=dict)
     discarded: list[str] = Field(default_factory=list)
     identify: bool = True
+    model_id: IdentificationModel = identification.MODEL_ID
     species_review: ReviewPolicy | None = None
     species_candidates: list[Name] | None = Field(default=None, min_length=1, max_length=1000)
 
@@ -40,6 +42,7 @@ class SpeciesReview(BaseModel):
 class IdentifyTracks(BaseModel):
     revision: int = Field(ge=0)
     selections: dict[str, list[str]] = Field(min_length=1)
+    model_id: IdentificationModel = identification.MODEL_ID
     species_candidates: list[Name] | None = Field(default=None, min_length=1, max_length=1000)
 
 
@@ -53,7 +56,7 @@ def select_crops(build_id: str, body: CropReview) -> dict:
     settings = body.model_dump(include={"species_review", "species_candidates"}, exclude_unset=True)
     with store.database(write=True) as db:
         builder.review_crops(db, build_id, body.revision, body.selections, set(body.discarded),
-                             identify=body.identify, settings=settings)
+                             identify=body.identify, settings=settings, model_id=body.model_id)
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 

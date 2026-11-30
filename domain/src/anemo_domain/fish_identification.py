@@ -8,6 +8,9 @@ from anemo_domain import store as s
 from . import fish_track_edits as edits
 
 
+MODEL_ID = "bioclip-2"
+
+
 def jobs(db, bid):
     rows = s.rows(db, """SELECT t.track_id,t.evidence,j.* FROM fish_track_identifications t
                         JOIN jobs j ON j.id=t.job_id WHERE t.build_id=%s""", (bid,))
@@ -46,7 +49,7 @@ def invalidate(db, bid, data, decisions, selections):
             selections[tid] = []
 
 
-def start(db, bid, revision, selections, **options):
+def start(db, bid, revision, selections, model_id=MODEL_ID, **options):
     from . import fish_builder as builder
 
     build = builder.require_review(db, bid, revision, "crop_review")
@@ -58,7 +61,10 @@ def start(db, bid, revision, selections, **options):
     selected = json.loads(build["selections"])
     sources = json.loads(build["crop_sources"])
     video = s.one(db, "videos", build["video_id"])
-    settings = {"species_candidates": options.get("species_candidates", json.loads(build["settings"]).get("species_candidates"))}
+    settings = {
+        "identification_model_id": model_id,
+        "species_candidates": options.get("species_candidates", json.loads(build["settings"]).get("species_candidates")),
+    }
     prepared = []
     for tid, ids in selections.items():
         track = tracks.get(tid)
@@ -70,7 +76,8 @@ def start(db, bid, revision, selections, **options):
         fingerprint = evidence(track, ids, excluded)
         old = current.get(tid)
         if old and old["evidence"] == fingerprint and old["status"] in ("queued", "running", "completed"):
-            if json.loads(old["params"])["settings"] == settings:
+            previous = json.loads(old["params"])["settings"]
+            if {"identification_model_id": MODEL_ID, **previous} == settings:
                 # Bulk identification can reuse an outstanding or completed result for this evidence.
                 continue
         prepared.append((tid, ids, [candidates[cid] for cid in ids], fingerprint))
