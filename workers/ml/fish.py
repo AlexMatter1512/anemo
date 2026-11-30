@@ -9,7 +9,7 @@ from PIL import Image
 
 from cpu.media import Progress, read_indexed_frame
 from cpu.motion import _CHART_LIMIT, MotionTimelineWriter, load_timeline, measure_intervals
-from shared.fish_sampling import sample_indices
+from anemo_domain.fish_sampling import sample_indices
 
 from .detection import _device, _load_model, predict_indexed_frames
 from .fish_crops import FishCropTracker

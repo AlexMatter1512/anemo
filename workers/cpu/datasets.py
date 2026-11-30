@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from shared import store
+from anemo_domain import store
 
 from .media import Progress
 

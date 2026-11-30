@@ -84,11 +84,27 @@ wheels = [
 ]
 
 [[package]]
+name = "anemo-domain"
+version = "0.1.0"
+source = { editable = "../domain" }
+dependencies = [
+    { name = "azure-storage-blob" },
+    { name = "psycopg", extra = ["binary"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "azure-storage-blob", specifier = "==12.31.1" },
+    { name = "psycopg", extras = ["binary"], specifier = "==3.3.3" },
+]
+
+[[package]]
 name = "anemo-workers"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "adlfs" },
+    { name = "anemo-domain" },
     { name = "av" },
     { name = "azure-storage-blob" },
     { name = "psycopg", extra = ["binary"] },
@@ -118,6 +134,7 @@ ml = [
 [package.metadata]
 requires-dist = [
     { name = "adlfs", specifier = "==2025.8.0" },
+    { name = "anemo-domain", editable = "../domain" },
     { name = "av", specifier = "==17.0.1" },
     { name = "azure-storage-blob", specifier = "==12.31.1" },
     { name = "huggingface-hub", marker = "extra == 'ml'", specifier = "==2.4.0" },

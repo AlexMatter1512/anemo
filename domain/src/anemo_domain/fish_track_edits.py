@@ -4,7 +4,7 @@ from itertools import zip_longest
 from math import ceil
 from pathlib import PurePosixPath
 
-from shared import store as s
+from anemo_domain import store as s
 
 
 def observation_key(source, frame):

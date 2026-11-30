@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from shared.store import MEGAFISH_ID, MEGAFISH_NAME
+from anemo_domain.store import MEGAFISH_ID, MEGAFISH_NAME
 
 from .media import Progress, read_indexed_frame
 

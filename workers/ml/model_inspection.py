@@ -15,8 +15,8 @@ from temporalio.exceptions import ApplicationError
 
 from compute_activity import _terminate
 from compute_runner import _watch_worker
-from shared import azure_storage
-from shared.store import BUILTIN_IDS, MEGAFISH_ID
+from anemo_domain import azure_storage
+from anemo_domain.store import BUILTIN_IDS, MEGAFISH_ID
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
 CHECKPOINT_TIMEOUT = 120

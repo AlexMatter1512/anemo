@@ -6,7 +6,7 @@ import sys
 from temporalio.exceptions import ApplicationError
 
 from shared import VideoProbeResult
-from shared.azure_storage import connection_string, open_blob
+from anemo_domain.azure_storage import connection_string, open_blob
 
 from .media import read_stream_metadata
 

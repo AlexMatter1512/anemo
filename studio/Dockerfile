@@ -9,6 +9,7 @@ RUN bun run build
 FROM python:3.12-slim-trixie
 WORKDIR /app/studio
 COPY studio/pyproject.toml studio/uv.lock ./
+COPY domain/ /app/domain/
 RUN --mount=from=ghcr.io/astral-sh/uv:0.12.9,source=/uv,target=/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
     UV_LINK_MODE=copy uv sync --locked --no-dev --no-python-downloads

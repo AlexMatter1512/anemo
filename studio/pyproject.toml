@@ -3,6 +3,7 @@ name = "anemo-studio"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anemo-domain",
     "azure-storage-blob==12.31.1",
     "fastapi==0.165.0",
     "psycopg[binary]==3.3.3",
@@ -10,3 +11,6 @@ dependencies = [
     "temporalio==1.36.1",
     "uvicorn==0.54.0",
 ]
+
+[tool.uv.sources]
+anemo-domain = { path = "../domain", editable = true }

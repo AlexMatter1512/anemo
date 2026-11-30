@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from cpu.media import Progress
-from shared.store import artifact
+from anemo_domain.store import artifact
 
 from .detection import _device
 

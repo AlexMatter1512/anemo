@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections import defaultdict
 
-from shared import store as s
+from anemo_domain import store as s
 
 from . import fish_identification as identification, fish_track_edits as edits
 

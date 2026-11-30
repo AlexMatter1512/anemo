@@ -1,83 +1,13 @@
 import json
-import logging
-import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import psycopg
-from psycopg import IsolationLevel
-from psycopg.rows import DictRow, dict_row
+from anemo_domain.store import Problem as ProjectProblem
+from anemo_domain.store import database, init as initialize_database, job_view as public_job
+from psycopg.rows import DictRow
 
-import azure_storage
 from model_catalog import BUILTIN_IDS, BUILTIN_MODELS, MEGAFISH_ID, default_analysis_scope
-
-DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
-logger = logging.getLogger(__name__)
-
-
-class ProjectProblem(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
-
-
-@contextmanager
-def database(*, write: bool = False) -> Iterator[psycopg.Connection[DictRow]]:
-    with psycopg.connect(
-        os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL,
-        connect_timeout=20,
-        row_factory=dict_row,
-    ) as db:
-        db.isolation_level = IsolationLevel.READ_COMMITTED if write else IsolationLevel.REPEATABLE_READ
-        db.read_only = not write
-        db.execute("SET LOCAL lock_timeout = '20s'")
-        if write:
-            db.execute("SELECT pg_advisory_xact_lock(3468551)")
-        yield db
-
-
-def initialize_database() -> None:
-    with database(write=True) as db:
-        db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS projects (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                created_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS videos (
-                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT,
-                source_key TEXT, source_hash TEXT, media_key TEXT, status TEXT,
-                width INTEGER, height INTEGER, frame_count INTEGER, duration DOUBLE PRECISION, created_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS annotations (
-                video_id TEXT PRIMARY KEY REFERENCES videos, revision INTEGER, document TEXT,
-                masks_key TEXT, tracked_revision INTEGER, active_track TEXT
-            );
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
-                model_id TEXT, kind TEXT, status TEXT, params TEXT, generation INTEGER DEFAULT 1,
-                dispatched INTEGER DEFAULT 0, result_key TEXT, error TEXT, created_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS models (
-                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT, checkpoint TEXT,
-                classes TEXT, parent_model_id TEXT, dataset_ids TEXT, metrics TEXT, created_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS datasets (
-                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
-                name TEXT, snapshot TEXT, frame_count INTEGER, created_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS pending_jobs ON jobs (dispatched, status);
-            CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs (project_id, created_at DESC NULLS LAST, id DESC);
-            CREATE INDEX IF NOT EXISTS videos_by_project ON videos (project_id, created_at DESC NULLS LAST, id DESC);
-            CREATE INDEX IF NOT EXISTS import_jobs_by_video ON jobs (video_id, created_at DESC NULLS LAST, id DESC)
-                WHERE kind = 'import';
-            CREATE TABLE IF NOT EXISTS cancellations (workflow_id TEXT PRIMARY KEY);
-            ALTER TABLE cancellations ADD COLUMN IF NOT EXISTS delivery_id UUID NOT NULL DEFAULT gen_random_uuid();
-            """
-        )
 
 
 def list_projects() -> list[dict[str, str]]:
@@ -144,39 +74,6 @@ def _project_model(row: DictRow) -> dict:
         "group": "custom",
         "format": "pt",
     }
-
-
-def public_job(row: DictRow, *, read_progress: bool = True) -> dict:
-    fields = ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
-    result = {field: row[field] for field in fields}
-    if row["kind"] in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
-        params = json.loads(row["params"])
-        result["build_id"] = params["build_id"]
-        if row["kind"] == "fish_identify_track":
-            result["track_id"] = params["track_id"]
-    status = row["status"]
-    result.update(
-        progress=1 if status == "completed" else 0,
-        message={
-            "queued": "Waiting for a worker", "running": "Processing", "completed": "Completed",
-            "failed": "Failed", "cancelled": "Cancelled",
-        }.get(status, "Status unknown"),
-    )
-    if read_progress and status in ("queued", "running") and os.environ.get("AZURE_STORAGE_CONNECTION_STRING"):
-        key = f"jobs/{row['id']}/{row['generation']}/progress.json"
-        try:
-            progress = json.loads(azure_storage.read_blob(key))
-            if progress["status"] in ("queued", "running"):
-                result.update(
-                    progress=progress["progress"], message=progress["message"],
-                    status=progress["status"], step=progress.get("step"),
-                )
-        except FileNotFoundError:
-            pass
-        except (azure_storage.StorageError, ValueError, TypeError, KeyError) as error:
-            logger.warning("Job progress unavailable job_id=%s generation=%s error_type=%s",
-                           row["id"], row["generation"], type(error).__name__)
-    return result
 
 
 def project_detail(project_id: str) -> dict:

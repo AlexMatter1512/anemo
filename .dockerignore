@@ -1,5 +1,11 @@
 *
 
+!domain/
+domain/*
+!domain/pyproject.toml
+!domain/src/
+domain/src/**/__pycache__/
+
 !studio/
 studio/*
 !studio/*.py

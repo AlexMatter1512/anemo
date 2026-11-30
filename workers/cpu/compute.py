@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from shared.azure_storage import connection_string, open_blob
-from shared.store import artifact
+from anemo_domain.azure_storage import connection_string, open_blob
+from anemo_domain.store import artifact
 
 from .media import Progress, prepare_video
 

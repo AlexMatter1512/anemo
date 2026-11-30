@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from shared import store as s
+from anemo_domain import store as s
 
 from . import fish_track_edits as edits
 

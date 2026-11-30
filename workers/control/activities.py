@@ -7,10 +7,10 @@ from collections.abc import Callable
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from shared import azure_storage
-from shared import store as s
+from anemo_domain import azure_storage
+from anemo_domain import store as s
 
-from . import fish_builder, fish_identification, fish_steps
+from anemo_domain import fish_builder, fish_identification, fish_steps
 
 
 async def _run_db_activity(operation: Callable[[dict], None], spec: dict) -> None:

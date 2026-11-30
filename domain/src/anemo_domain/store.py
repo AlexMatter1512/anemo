@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -15,7 +16,9 @@ from psycopg.rows import dict_row
 
 from . import azure_storage
 
-DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[2] / ".studio"
+logger = logging.getLogger(__name__)
+
+DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[3] / ".studio"
 DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
 
 
@@ -90,6 +93,7 @@ def init():
         CREATE TABLE IF NOT EXISTS models(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT, checkpoint TEXT,
             classes TEXT, parent_model_id TEXT, dataset_ids TEXT, metrics TEXT, created_at TEXT);
         CREATE TABLE IF NOT EXISTS cancellations(workflow_id TEXT PRIMARY KEY);
+        ALTER TABLE cancellations ADD COLUMN IF NOT EXISTS delivery_id UUID NOT NULL DEFAULT gen_random_uuid();
         CREATE TABLE IF NOT EXISTS fish_builds(
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects, video_id TEXT NOT NULL REFERENCES videos,
             name TEXT NOT NULL, settings TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
@@ -103,6 +107,10 @@ def init():
             job_id TEXT NOT NULL REFERENCES jobs, evidence TEXT NOT NULL,
             PRIMARY KEY(build_id,track_id));
         CREATE INDEX IF NOT EXISTS pending_jobs ON jobs(dispatched,status);
+        CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs (project_id, created_at DESC NULLS LAST, id DESC);
+        CREATE INDEX IF NOT EXISTS videos_by_project ON videos (project_id, created_at DESC NULLS LAST, id DESC);
+        CREATE INDEX IF NOT EXISTS import_jobs_by_video ON jobs (video_id, created_at DESC NULLS LAST, id DESC)
+            WHERE kind = 'import';
         """)
 
 
@@ -135,11 +143,9 @@ def add_job(db, project, kind, params, video=None, model=None):
     return one(db, "jobs", job_id)
 
 
-def job_view(row):
-    result = {
-        k: row[k]
-        for k in ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
-    }
+def job_view(row: dict, *, read_progress: bool = True) -> dict:
+    fields = ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
+    result = {field: row[field] for field in fields}
     if row["kind"] in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
         params = json.loads(row["params"])
         result["build_id"] = params["build_id"]
@@ -149,23 +155,25 @@ def job_view(row):
     result.update(
         progress=1 if status == "completed" else 0,
         message={
-            "queued": "Waiting for a worker",
-            "running": "Processing",
-            "completed": "Completed",
-            "failed": "Failed",
-            "cancelled": "Cancelled",
-        }[status],
+            "queued": "Waiting for a worker", "running": "Processing", "completed": "Completed",
+            "failed": "Failed", "cancelled": "Cancelled",
+        }.get(status, "Status unknown"),
     )
-    if status in ("queued", "running"):
+    if read_progress and status in ("queued", "running"):
         key = f"jobs/{row['id']}/{row['generation']}/progress.json"
         try:
-            connection = azure_storage.connection_string() if row["kind"] == "import" else None
-            p = azure_storage.read_json(key, connection=connection) if connection else read_json(key)
-            result.update(
-                progress=p["progress"], message=p["message"], status=p["status"], step=p.get("step")
-            )
+            connection = azure_storage.connection_string()
+            progress = azure_storage.read_json(key, connection=connection) if connection else read_json(key)
+            if progress["status"] in ("queued", "running"):
+                result.update(
+                    progress=progress["progress"], message=progress["message"],
+                    status=progress["status"], step=progress.get("step"),
+                )
         except FileNotFoundError:
             pass
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            logger.warning("Job progress unavailable job_id=%s generation=%s error_type=%s",
+                           row["id"], row["generation"], type(error).__name__)
     return result
 
 

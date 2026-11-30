@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from shared import azure_storage, store
+from anemo_domain import azure_storage, store
 from task_logging import configure_logging
 
 START_MESSAGES = {

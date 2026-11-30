@@ -8,8 +8,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from shared import VideoProbeResult
-from shared.azure_storage import connection_string
-from shared.store import artifact
+from anemo_domain.azure_storage import connection_string
+from anemo_domain.store import artifact
 
 from .media import VIDEO_INPUT, duration_seconds
 

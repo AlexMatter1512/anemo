@@ -3,7 +3,7 @@
 import json
 
 from cpu.datasets import mask_pixel_box
-from shared import store as s
+from anemo_domain import store as s
 
 from .tracking import track
 

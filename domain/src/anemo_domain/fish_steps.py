@@ -3,8 +3,8 @@
 import json
 from collections import defaultdict
 
-from shared import store as s
-from shared.fish_sampling import sample_indices
+from anemo_domain import store as s
+from anemo_domain.fish_sampling import sample_indices
 
 from . import fish_builder as builder, fish_track_edits as edits
 

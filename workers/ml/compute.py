@@ -2,8 +2,8 @@
 
 import json
 
-from shared import azure_storage
-from shared import store as s
+from anemo_domain import azure_storage
+from anemo_domain import store as s
 
 
 def _analyze_azure(params, out, report, *, connection):
@@ -75,7 +75,7 @@ def execute(spec, out, report):
                 settings["checkpoint"] = str(s.artifact(params["checkpoint"]))
         detections = detect_tracks(media, out, settings, report)
         if step == "fish_detect":
-            from control.fish_builder import make_thumbnails
+            from anemo_domain.fish_builder import make_thumbnails
 
             make_thumbnails(media, out, detections["tracks"])
         return {"tracks": len(detections["tracks"]), "sampled_frames": detections["sampled_frames"]}

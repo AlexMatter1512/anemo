@@ -16,7 +16,7 @@ from zipfile import ZipFile
 import cv2
 import numpy as np
 
-from shared.store import MEGAFISH_ID
+from anemo_domain.store import MEGAFISH_ID
 
 INPUT_SIZE = 640
 _ASSET = MEGAFISH_ID

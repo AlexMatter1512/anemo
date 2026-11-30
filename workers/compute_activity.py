@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from shared import azure_storage, store
+from anemo_domain import azure_storage, store
 
 WORKER_DIR = Path(__file__).resolve().parent
 COMPUTE_ROLES = {"studio-cpu": "cpu", "studio-ml": "ml"}

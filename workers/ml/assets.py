@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from shared.store import artifact
+from anemo_domain.store import artifact
 
 
 YOLO_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"

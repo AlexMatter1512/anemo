@@ -3,6 +3,7 @@ name = "anemo-workers"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anemo-domain",
     "adlfs==2025.8.0",
     "av==17.0.1",
     "azure-storage-blob==12.31.1",
@@ -31,6 +32,7 @@ ml = [
 ]
 
 [tool.uv.sources]
+anemo-domain = { path = "../domain", editable = true }
 sam-2 = { git = "https://github.com/facebookresearch/sam2.git", rev = "2b90b9f5ceec907a1c18123530e92e794ad901a4" }
 
 [tool.uv.extra-build-variables]
