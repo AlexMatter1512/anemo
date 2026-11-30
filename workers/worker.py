@@ -8,12 +8,12 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from control.workflows import ControlWorkerReady
-from cpu.activities import cpu_worker_ready
+from cpu.activities import cpu_worker_ready, probe_video
 from task_logging import TaskLoggingInterceptor, configure_logging
 
 ROLE_TASKS = {
     "control": {"workflows": [ControlWorkerReady]},
-    "cpu": {"activities": [cpu_worker_ready]},
+    "cpu": {"activities": [cpu_worker_ready, probe_video]},
 }
 
 
