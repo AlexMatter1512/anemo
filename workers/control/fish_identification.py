@@ -10,7 +10,7 @@ from . import fish_track_edits as edits
 
 def jobs(db, bid):
     rows = s.rows(db, """SELECT t.track_id,t.evidence,j.* FROM fish_track_identifications t
-                        JOIN jobs j ON j.id=t.job_id WHERE t.build_id=?""", (bid,))
+                        JOIN jobs j ON j.id=t.job_id WHERE t.build_id=%s""", (bid,))
     return {row["track_id"]: row for row in rows}
 
 
@@ -22,9 +22,9 @@ def evidence(track, selected, excluded):
 
 
 def remove(db, bid, tid, row):
-    db.execute("DELETE FROM fish_track_identifications WHERE build_id=? AND track_id=?", (bid, tid))
+    db.execute("DELETE FROM fish_track_identifications WHERE build_id=%s AND track_id=%s", (bid, tid))
     db.execute("""UPDATE jobs SET status='cancelled',error='Track evidence superseded',dispatched=0
-                  WHERE id=? AND status IN ('queued','running')""", (row["id"],))
+                  WHERE id=%s AND status IN ('queued','running')""", (row["id"],))
 
 
 def invalidate(db, bid, data, decisions, selections):
@@ -86,10 +86,10 @@ def start(db, bid, revision, selections, **options):
         params = {"build_id": bid, "track_id": tid, "track_key": key, "crop_ids": ids,
                   "media": video["media_key"], "settings": settings}
         job = s.add_job(db, build["project_id"], "fish_identify_track", params, build["video_id"])
-        db.execute("INSERT INTO fish_track_identifications VALUES (?,?,?,?)", (bid, tid, job["id"], fingerprint))
+        db.execute("INSERT INTO fish_track_identifications VALUES (%s,%s,%s,%s)", (bid, tid, job["id"], fingerprint))
         selected[tid] = ids
         sources[tid] = "human"
-    db.execute("UPDATE fish_builds SET selections=?,crop_sources=?,revision=revision+1 WHERE id=?",
+    db.execute("UPDATE fish_builds SET selections=%s,crop_sources=%s,revision=revision+1 WHERE id=%s",
                (json.dumps(selected), json.dumps(sources), bid))
 
 
@@ -111,7 +111,7 @@ def current_job(db, job):
     if build["status"] not in ("crop_review", "detecting", "measuring_motion"):
         return False
     tid = params["track_id"]
-    stamp = db.execute("SELECT evidence FROM fish_track_identifications WHERE build_id=? AND track_id=? AND job_id=?",
+    stamp = db.execute("SELECT evidence FROM fish_track_identifications WHERE build_id=%s AND track_id=%s AND job_id=%s",
                        (build["id"], tid, job["id"])).fetchone()
     if stamp is None:
         return False
@@ -151,7 +151,7 @@ def publish(db, bid, revision, policy):
                               "identification_job_id": row["id"]}
         else:
             decisions[tid] = {"decision": "unknown", "source": "automatic", "reason": "No approved label"}
-    db.execute("UPDATE fish_builds SET decisions=?,selections=? WHERE id=?", (json.dumps(decisions), json.dumps(selected), bid))
+    db.execute("UPDATE fish_builds SET decisions=%s,selections=%s WHERE id=%s", (json.dumps(decisions), json.dumps(selected), bid))
     builder.finish(db, s.one(db, "fish_builds", bid), publish_policy=policy)
     if not s.one(db, "fish_builds", bid)["dataset_id"]:
         raise s.Problem(422, "No frames are eligible. Label a retained track and resolve any unidentified fish on its frames.")

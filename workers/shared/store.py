@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+import psycopg
+from psycopg import IsolationLevel
+from psycopg.rows import dict_row
+
 DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[2] / ".studio"
+DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
 
 
 def uid():
@@ -53,28 +57,27 @@ def write_json(key, value):
 
 @contextmanager
 def database(*, write=False):
-    conn = sqlite3.connect(root() / "projects.sqlite3", timeout=20, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+    url = os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL
+    with psycopg.connect(url, connect_timeout=20, row_factory=dict_row) as conn:
+        conn.isolation_level = IsolationLevel.READ_COMMITTED if write else IsolationLevel.REPEATABLE_READ
+        conn.read_only = not write
+        conn.execute("SET LOCAL lock_timeout = '20s'")
+        if write:
+            # Share the write lock with Studio so generation checks and updates stay atomic.
+            conn.execute("SELECT pg_advisory_xact_lock(3468551)")
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def init():
-    root().mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(root() / "projects.sqlite3") as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.executescript("""
+    with database(write=True) as db:
+        db.execute("""
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT);
-        CREATE TABLE IF NOT EXISTS classes(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT COLLATE NOCASE,
-            UNIQUE(project_id,name));
+        CREATE TABLE IF NOT EXISTS classes(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS classes_by_project_name ON classes
+            (project_id, (translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')) COLLATE "C");
         CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT,
             source_key TEXT, source_hash TEXT, media_key TEXT, status TEXT, width INTEGER, height INTEGER,
-            frame_count INTEGER, duration REAL, created_at TEXT);
+            frame_count INTEGER, duration DOUBLE PRECISION, created_at TEXT);
         CREATE TABLE IF NOT EXISTS annotations(video_id TEXT PRIMARY KEY REFERENCES videos, revision INTEGER, document TEXT,
             masks_key TEXT, tracked_revision INTEGER, active_track TEXT);
         CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
@@ -110,21 +113,21 @@ class Problem(Exception):
 def one(db, table, row_id):
     if table not in {"projects", "videos", "datasets", "jobs", "models", "fish_builds"}:
         raise ValueError(table)
-    row = db.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone()
+    row = db.execute(f"SELECT * FROM {table} WHERE id=%s", (row_id,)).fetchone()
     if row is None:
         raise Problem(404, f"{table.capitalize()} entry does not exist")
-    return dict(row)
+    return row
 
 
 def rows(db, query, args=()):
-    return [dict(row) for row in db.execute(query, args)]
+    return db.execute(query, args).fetchall()
 
 
 def add_job(db, project, kind, params, video=None, model=None):
     job_id = uid()
     db.execute(
         """INSERT INTO jobs(id,project_id,video_id,model_id,kind,status,params,created_at)
-        VALUES (?,?,?,?,?,'queued',?,?)""",
+        VALUES (%s,%s,%s,%s,%s,'queued',%s,%s)""",
         (job_id, project, video, model, kind, json.dumps(params), now()),
     )
     return one(db, "jobs", job_id)

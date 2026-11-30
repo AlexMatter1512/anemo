@@ -16,7 +16,7 @@ def draft(db, video, name, settings):
                        "detection_runs": [], "interval_scope": "full"})
     settings.update(crop_review="review", motion_state="pending")
     db.execute("""INSERT INTO fish_builds(id,project_id,video_id,name,settings,status,tracks_key,message,created_at)
-                  VALUES (?,?,?,?,?,'crop_review',?,?,?)""",
+                  VALUES (%s,%s,%s,%s,%s,'crop_review',%s,%s,%s)""",
                (bid, video["project_id"], video["id"], name, json.dumps(settings), key,
                 "Choose whether to measure motion.", s.now()))
     return s.one(db, "fish_builds", bid)
@@ -26,7 +26,7 @@ def skip_if_pending(db, build):
     settings = json.loads(build["settings"])
     if settings.get("workflow") == "guided" and settings.get("motion_state") == "pending":
         settings["motion_state"] = "skipped"
-        db.execute("UPDATE fish_builds SET settings=? WHERE id=?", (json.dumps(settings), build["id"]))
+        db.execute("UPDATE fish_builds SET settings=%s WHERE id=%s", (json.dumps(settings), build["id"]))
 
 
 def intervals(build, geometry=None):
@@ -110,7 +110,7 @@ def search(db, bid, revision, scope, rank=None, start_frame=None, end_frame=None
 def after_motion(db, build, key):
     settings = json.loads(build["settings"])
     settings.update(motion_state="completed", motion_key=key)
-    db.execute("UPDATE fish_builds SET settings=? WHERE id=?", (json.dumps(settings), build["id"]))
+    db.execute("UPDATE fish_builds SET settings=%s WHERE id=%s", (json.dumps(settings), build["id"]))
     builder.enter(db, build["id"], "crop_review", "Motion analysis complete. Choose footage to search.")
 
 

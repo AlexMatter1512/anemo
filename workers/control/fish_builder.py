@@ -43,12 +43,12 @@ def job_status(db, job, status, message):
     if recovering:
         status = "crop_review"
     changed = db.execute(
-        "UPDATE fish_builds SET status=?,message=?,revision=revision+1 WHERE id=? AND job_id=?",
+        "UPDATE fish_builds SET status=%s,message=%s,revision=revision+1 WHERE id=%s AND job_id=%s",
         (status, message, bid, job["id"]),
     )
     if changed.rowcount and recovering and guided_identification:
         decisions = json.loads(s.one(db, "fish_builds", bid)["decisions"])
-        db.execute("UPDATE fish_builds SET species_key=NULL,decisions=? WHERE id=?",
+        db.execute("UPDATE fish_builds SET species_key=NULL,decisions=%s WHERE id=%s",
                    (json.dumps({tid: d for tid, d in decisions.items() if d.get("source") == "human"}), bid))
     return changed.rowcount == 1
 
@@ -170,7 +170,7 @@ def uncertain(prediction, selected):
 
 def enter(db, bid, status, message, *, job_id=None):
     db.execute(
-        "UPDATE fish_builds SET status=?,message=?,job_id=?,revision=revision+1 WHERE id=?",
+        "UPDATE fish_builds SET status=%s,message=%s,job_id=%s,revision=revision+1 WHERE id=%s",
         (status, message, job_id, bid),
     )
 
@@ -200,7 +200,7 @@ def start(db, vid, name, settings):
     bid = s.uid()
     db.execute(
         """INSERT INTO fish_builds(id,project_id,video_id,name,settings,status,created_at)
-           VALUES (?,?,?,?,?,'detecting',?)""",
+           VALUES (%s,%s,%s,%s,%s,'detecting',%s)""",
         (bid, video["project_id"], vid, name, json.dumps(settings), s.now()),
     )
     enqueue(db, s.one(db, "fish_builds", bid), "fish_detect", "Finding fish tracks")
@@ -245,7 +245,7 @@ def save_track_decision(db, bid, tid, *, revision, action, species, kept_frames)
         selections[tid] = []
         sources[tid] = "human"
     identification.invalidate(db, bid, data, decisions, selections)
-    db.execute("UPDATE fish_builds SET decisions=?,selections=?,crop_sources=?,job_id=NULL,revision=revision+1 WHERE id=?",
+    db.execute("UPDATE fish_builds SET decisions=%s,selections=%s,crop_sources=%s,job_id=NULL,revision=revision+1 WHERE id=%s",
                (json.dumps(decisions), json.dumps(selections), json.dumps(sources), bid))
 
 
@@ -266,7 +266,7 @@ def edit_tracks(db, bid, revision, **change):
     identification.invalidate(db, bid, data, decisions, selections)
     sources = {tid: source for tid, source in sources.items() if tid in remaining}
     sources.update({tid: "human" for tid in decisions})
-    db.execute("UPDATE fish_builds SET decisions=?,selections=?,crop_sources=?,job_id=NULL,revision=revision+1 WHERE id=?",
+    db.execute("UPDATE fish_builds SET decisions=%s,selections=%s,crop_sources=%s,job_id=NULL,revision=revision+1 WHERE id=%s",
                (json.dumps(decisions), json.dumps(selections), json.dumps(sources), bid))
 
 
@@ -290,7 +290,7 @@ def record_crops(db, build, updates, *, source, discarded=(), excluded_tracks=()
         changed.append(tid)
     if not changed:
         return
-    db.execute("UPDATE fish_builds SET selections=?,crop_sources=?,decisions=? WHERE id=?",
+    db.execute("UPDATE fish_builds SET selections=%s,crop_sources=%s,decisions=%s WHERE id=%s",
                (json.dumps(selections), json.dumps(crop_sources), json.dumps(decisions), build["id"]))
     current = s.one(db, "fish_builds", build["id"])
     if any(selections[tid] for tid in changed):
@@ -308,7 +308,7 @@ def review_crops(db, bid, revision, selections, discarded, *, identify=True, set
     if settings:
         if "species_review" in settings and settings["species_review"] is None:
             raise s.Problem(422, "Choose a species review policy.")
-        db.execute("UPDATE fish_builds SET settings=? WHERE id=?",
+        db.execute("UPDATE fish_builds SET settings=%s WHERE id=%s",
                    (json.dumps({**json.loads(build["settings"]), **settings}), bid))
         build = s.one(db, "fish_builds", bid)
     data = review_geometry(build, db) if build["status"] == "crop_review" else s.read_json(build["tracks_key"])
@@ -355,7 +355,7 @@ def review_crops(db, bid, revision, selections, discarded, *, identify=True, set
 
 def after_detection(db, build, key):
     tracks_key = f"{key}/tracks.json"
-    db.execute("UPDATE fish_builds SET tracks_key=? WHERE id=?", (tracks_key, build["id"]))
+    db.execute("UPDATE fish_builds SET tracks_key=%s WHERE id=%s", (tracks_key, build["id"]))
     build = s.one(db, "fish_builds", build["id"])
     detections = tracks(build)
     if not detections:
@@ -367,7 +367,7 @@ def after_detection(db, build, key):
 
 
 def after_identification(db, build, key):
-    db.execute("UPDATE fish_builds SET species_key=? WHERE id=?", (f"{key}/species.json", build["id"]))
+    db.execute("UPDATE fish_builds SET species_key=%s WHERE id=%s", (f"{key}/species.json", build["id"]))
     settle_species(db, s.one(db, "fish_builds", build["id"]))
 
 
@@ -377,7 +377,7 @@ def reopen_crops(db, bid, revision):
     # identification job takes its inputs from the edited track selections.
     decisions = {tid: d for tid, d in json.loads(build["decisions"]).items()
                  if d.get("source") == "human"}
-    db.execute("UPDATE fish_builds SET species_key=NULL,decisions=? WHERE id=?",
+    db.execute("UPDATE fish_builds SET species_key=NULL,decisions=%s WHERE id=%s",
                (json.dumps(decisions), bid))
     enter(db, bid, "crop_review", "Edit tracks and choose crops for identification.")
 
@@ -400,7 +400,7 @@ def settle_species(db, build):
         else:
             decisions[tid] = {"decision": "accepted", "species": prediction["top"][0]["species"],
                               "source": "automatic"}
-    db.execute("UPDATE fish_builds SET decisions=? WHERE id=?", (json.dumps(decisions), build["id"]))
+    db.execute("UPDATE fish_builds SET decisions=%s WHERE id=%s", (json.dumps(decisions), build["id"]))
     if pending:
         enter(db, build["id"], "species_review", f"Review species for {pending} fish track(s).")
     else:
@@ -415,7 +415,7 @@ def review_species(db, bid, revision, changes):
         raise s.Problem(422, "Provide a decision for every fish track awaiting species review.")
     for tid, change in changes.items():
         decisions[tid] = {**change, "source": "human"}
-    db.execute("UPDATE fish_builds SET decisions=? WHERE id=?", (json.dumps(decisions), bid))
+    db.execute("UPDATE fish_builds SET decisions=%s WHERE id=%s", (json.dumps(decisions), bid))
     finish(db, s.one(db, "fish_builds", bid))
 
 
@@ -445,7 +445,7 @@ def finish(db, build, *, publish_policy=None):
         return
 
     # Resolve human overrides to the existing project classes, preserving their names and IDs.
-    existing = s.rows(db, "SELECT id,name FROM classes WHERE project_id=?", (build["project_id"],))
+    existing = s.rows(db, "SELECT id,name FROM classes WHERE project_id=%s", (build["project_id"],))
     classes = {c["name"].casefold(): c for c in existing}
     new_classes = []
     used = {}
@@ -492,8 +492,9 @@ def finish(db, build, *, publish_policy=None):
     except ValueError as exc:
         enter(db, build["id"], "empty", f"Could not publish the dataset. {exc}")
         return
-    db.executemany("INSERT INTO classes VALUES (?,?,?)",
-                   [(c["id"], build["project_id"], c["name"]) for c in new_classes])
+    with db.cursor() as cursor:
+        cursor.executemany("INSERT INTO classes VALUES (%s,%s,%s)",
+                           [(c["id"], build["project_id"], c["name"]) for c in new_classes])
     individual = identification.jobs(db, build["id"])
     if publish_policy is not None:
         snapshot["provenance"]["publish_policy"] = publish_policy
@@ -506,7 +507,7 @@ def finish(db, build, *, publish_policy=None):
         }
     key = f"datasets/{did}/snapshot.json"
     s.write_json(key, snapshot)
-    db.execute("INSERT INTO datasets VALUES (?,?,?,?,?,?,?)",
+    db.execute("INSERT INTO datasets VALUES (%s,%s,%s,%s,%s,%s,%s)",
                (did, build["project_id"], build["video_id"], build["name"], key, len(frames), s.now()))
-    db.execute("UPDATE fish_builds SET dataset_id=? WHERE id=?", (did, build["id"]))
+    db.execute("UPDATE fish_builds SET dataset_id=%s WHERE id=%s", (did, build["id"]))
     enter(db, build["id"], status, message)

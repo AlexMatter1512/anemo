@@ -1,4 +1,6 @@
 assignment.md
+.DS_Store
 /.studio/
+/studio/.env
 .venv/
 __pycache__/

@@ -1,26 +1,25 @@
 import os
-import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import uuid4
 
-DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[1] / ".studio"
-PROJECTS_DB = Path(os.environ.get("STUDIO_HOME", str(DEFAULT_STUDIO_HOME))) / "projects.sqlite3"
+import psycopg
+from psycopg.rows import DictRow, dict_row
+
+DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
 
 
-@contextmanager
-def _database() -> Iterator[sqlite3.Connection]:
-    with closing(sqlite3.connect(PROJECTS_DB, timeout=20)) as db, db:
-        db.row_factory = sqlite3.Row
-        yield db
+def _database() -> psycopg.Connection[DictRow]:
+    return psycopg.connect(
+        os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL,
+        connect_timeout=20,
+        row_factory=dict_row,
+    )
 
 
 def initialize_database() -> None:
-    PROJECTS_DB.parent.mkdir(parents=True, exist_ok=True)
     with _database() as db:
-        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("SET LOCAL lock_timeout = '20s'")
+        db.execute("SELECT pg_advisory_xact_lock(3468551)")
         db.execute(
             """
             CREATE TABLE IF NOT EXISTS projects (
@@ -34,8 +33,9 @@ def initialize_database() -> None:
 
 def list_projects() -> list[dict[str, str]]:
     with _database() as db:
-        rows = db.execute("SELECT id, name, created_at FROM projects ORDER BY created_at DESC").fetchall()
-    return [dict(row) for row in rows]
+        return db.execute(
+            "SELECT id, name, created_at FROM projects ORDER BY created_at DESC NULLS LAST"
+        ).fetchall()
 
 
 def create_project(name: str) -> dict[str, str]:
@@ -46,7 +46,7 @@ def create_project(name: str) -> dict[str, str]:
     }
     with _database() as db:
         db.execute(
-            "INSERT INTO projects (id, name, created_at) VALUES (:id, :name, :created_at)",
+            "INSERT INTO projects (id, name, created_at) VALUES (%(id)s, %(name)s, %(created_at)s)",
             project,
         )
     return project

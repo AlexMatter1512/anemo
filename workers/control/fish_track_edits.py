@@ -50,7 +50,7 @@ def store_geometry(db, build, data):
     original = data.setdefault("detection_tracks_key", build["tracks_key"])
     key = str(PurePosixPath(original).with_name(f"review-{s.uid()}.json"))
     s.write_json(key, data)
-    db.execute("UPDATE fish_builds SET tracks_key=? WHERE id=?", (key, build["id"]))
+    db.execute("UPDATE fish_builds SET tracks_key=%s WHERE id=%s", (key, build["id"]))
 
 
 def preview_url(bid, track, crop):

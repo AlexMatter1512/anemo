@@ -1,10 +1,18 @@
 # Anemo
 
-Anemo is a web studio for reviewing and labeling underwater video. The current build lets you create and list projects, with SQLite for storage.
+Anemo is a web studio for reviewing and labeling underwater video. The current build stores projects in PostgreSQL.
 
 ## Run locally
 
-Install `uv`, Bun, and Node.js 22.17 or newer. The API and workers have separate Python 3.12 environments and lockfiles. `uv run` sets them up automatically. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [Bun installation](https://bun.com/docs/installation)
+Install Docker with Compose, `uv`, Bun, and Node.js 22.17 or newer. The API and workers have separate Python 3.12 environments and lockfiles. `uv run` sets them up automatically. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [Bun installation](https://bun.com/docs/installation)
+
+From the repository root, start PostgreSQL.
+
+```sh
+docker compose -f db-compose.yaml up -d --wait
+```
+
+PostgreSQL stores its data in `.studio/postgres`. Studio and the control worker connect to the local database by default. To use another database, set the same `DATABASE_URL` for both processes.
 
 From the repository root, build the PWA.
 
