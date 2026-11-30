@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from shared import store
+from shared import azure_storage, store
 from task_logging import configure_logging
 
 START_MESSAGES = {
@@ -37,6 +37,7 @@ def _watch_worker(pid: int) -> None:
 def run(role: str, request: Path) -> int:
     spec = json.loads(request.read_text())
     step, key, base = spec["step"], spec["key"], spec["base"]
+    connection = azure_storage.connection_string() if role == "cpu" and step == "import" else None
     if step in {"analysis", "train", "fish_search"}:
         os.environ["ULTRALYTICS_SAFE_LOAD"] = "true"
         os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
@@ -54,10 +55,17 @@ def run(role: str, request: Path) -> int:
             progress *= 0.1
         elif step == "train":
             progress = 0.1 + 0.9 * progress
-        store.write_json(
-            f"{base}/progress.json",
-            {"progress": progress, "message": message, "status": "running", "step": step},
-        )
+        progress_key = f"{base}/progress.json"
+        if connection:
+            message = "Uploading video artifacts" if progress == 1 else message
+            azure_storage.write_json(
+                progress_key,
+                {"progress": 0.9 * progress, "message": message, "status": "running", "step": step},
+                connection=connection,
+                overwrite=True,
+            )
+        else:
+            store.write_json(progress_key, {"progress": progress, "message": message, "status": "running", "step": step})
 
     try:
         report(0, START_MESSAGES.get(step, "Starting computation"))
@@ -66,20 +74,22 @@ def run(role: str, request: Path) -> int:
         else:
             from ml.compute import execute
 
-        summary = execute(spec, store.artifact(key), report)
-        store.write_json(f"{key}/summary.json", summary)
+        summary = execute(spec, request.parent, report)
+        if connection:
+            azure_storage.upload_import(request.parent, key, summary, connection=connection)
+        else:
+            store.write_json(f"{key}/summary.json", summary)
         if step == "export":
             store.write_json(
                 f"{base}/progress.json",
                 {"progress": 0.1, "message": "Dataset ready · waiting for ML worker", "status": "queued"},
             )
     except Exception as exc:
-        store.write_json(
-            f"{key}/failure.json",
-            {
+        (request.parent / "failure.json").write_text(
+            json.dumps({
                 "message": str(exc) or type(exc).__name__,
                 "permanent": isinstance(exc, (ValueError, FileNotFoundError)),
-            },
+            }),
         )
         logging.getLogger(__name__).exception("Compute failed step=%s", step)
         return 1

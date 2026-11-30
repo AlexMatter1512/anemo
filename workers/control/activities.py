@@ -5,7 +5,9 @@ import json
 from collections.abc import Callable
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
+from shared import azure_storage
 from shared import store as s
 
 from . import fish_builder, fish_identification, fish_steps
@@ -43,6 +45,21 @@ async def publish(spec: dict) -> None:
 
 
 def _publish(spec: dict) -> None:
+    output = spec["output"]
+    key = output["key"]
+    summary = None
+    if output.get("storage") == "azure":
+        with s.database() as db:
+            if _active_job(db, spec) is None:
+                activity.logger.info(
+                    "Skipped result for inactive job job_id=%s generation=%s", spec["id"], spec["generation"],
+                )
+                return
+        connection = azure_storage.connection_string()
+        if not connection:
+            raise ApplicationError("Azure storage is not configured on the control worker.", non_retryable=True)
+        summary = azure_storage.read_json(f"{key}/summary.json", connection=connection)
+
     with s.database(write=True) as db:
         job = _active_job(db, spec)
         if job is None:
@@ -51,8 +68,8 @@ def _publish(spec: dict) -> None:
             )
             return
 
-        key = spec["output"]["key"]
-        summary = s.read_json(f"{key}/summary.json")
+        if summary is None:
+            summary = s.read_json(f"{key}/summary.json")
         params = spec["params"]
         kind = job["kind"]
         if kind == "import":

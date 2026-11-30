@@ -7,6 +7,7 @@ import math
 import subprocess
 import tempfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -16,6 +17,7 @@ Progress = Callable[[float, str], None]
 # Accept self-contained video containers. Playlist demuxers can reference unrelated files.
 VIDEO_FORMATS = "mov,matroska,webm,avi,asf,flv,mpeg,mpegts,ogg,m4v,h264,hevc"
 VIDEO_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist", VIDEO_FORMATS]
+STREAM_INPUT = ["-protocol_whitelist", "http,tcp", "-format_whitelist", VIDEO_FORMATS, "-http_proxy", ""]
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,21 @@ def _fraction(seconds: float, duration: float) -> float:
     return min(seconds / duration, 1.0) if duration > 0 else 0.0
 
 
+def _local_streams(source: Path) -> VideoStreams:
+    info = _probe(source, "-show_streams", "-show_format")
+    videos = [s for s in info.get("streams", []) if s["codec_type"] == "video"
+              and not s.get("disposition", {}).get("attached_pic")]
+    if not videos:
+        raise ValueError("The uploaded file contains no video stream.")
+    video = videos[0]
+    duration = duration_seconds(video.get("duration")) or duration_seconds(
+        info.get("format", {}).get("duration")
+    )
+    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+    delay = float(audio.get("start_time", 0)) - float(video.get("start_time", 0)) if audio else 0
+    return VideoStreams(video["index"], audio["index"] if audio else None, delay, duration)
+
+
 class _ProbeSource:
     """Keep transport exceptions out of PyAV diagnostics."""
 
@@ -127,19 +144,20 @@ def read_stream_metadata(source: BinaryIO) -> VideoStreams:
         raise ValueError("PyAV could not read the video.") from None
 
 
-def prepare_video(source: Path, out: Path, report: Progress) -> dict:
+def prepare_video(source: Path | BinaryIO, out: Path, report: Progress) -> dict:
     """Write a normalized H.264 preview, its exact frame index, and SAM JPEGs."""
     report(0, "Reading video")
-    source = source.resolve()
-    info = _probe(source, "-show_streams", "-show_format")
-    videos = [s for s in info.get("streams", []) if s["codec_type"] == "video"
-              and not s.get("disposition", {}).get("attached_pic")]
-    if not videos:
-        raise ValueError("The uploaded file contains no video stream.")
-    video = videos[0]
-    estimate = duration_seconds(video.get("duration")) or duration_seconds(
-        info.get("format", {}).get("duration")
-    ) or 0
+    if isinstance(source, Path):
+        streams = _local_streams(source)
+        input_options = VIDEO_INPUT
+        input_location = nullcontext(str(source.resolve()))
+    else:
+        from .video_input import seekable_video_url
+
+        streams = read_stream_metadata(source)
+        input_options = STREAM_INPUT
+        input_location = seekable_video_url(source)
+
     frames_dir = out / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     preview = out / "preview.mp4"
@@ -148,19 +166,18 @@ def prepare_video(source: Path, out: Path, report: Progress) -> dict:
     vf = ("setpts=PTS-STARTPTS,"
           "scale=w='max(2,2*round(iw*if(gt(sar,0),sar,1)/2))':h='max(2,2*round(ih/2))',"
           "setsar=1")
-    args = [
-        *VIDEO_INPUT, "-i", str(source), "-map", f"0:{video['index']}",
-        "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000000",
-        "-video_track_timescale", "1000000",
-    ]
-    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
-    if audio is not None:
-        delay = float(audio.get("start_time", 0)) - float(video.get("start_time", 0))
-        args.extend(["-map", f"0:{audio['index']}", "-c:a", "aac", "-af",
-                     f"asetpts=PTS-STARTPTS+({delay})/TB,atrim=start=0,apad", "-shortest"])
-    args.extend(["-map_metadata", "-1", "-movflags", "+faststart", str(preview)])
-    _ffmpeg(args, lambda t: report(0.55 * _fraction(t, estimate), "Preparing playback video"))
+    with input_location as location:
+        args = [
+            *input_options, "-i", location, "-map", f"0:{streams.video_index}",
+            "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000000",
+            "-video_track_timescale", "1000000",
+        ]
+        if streams.audio_index is not None:
+            args.extend(["-map", f"0:{streams.audio_index}", "-c:a", "aac", "-af",
+                         f"asetpts=PTS-STARTPTS+({streams.audio_delay})/TB,atrim=start=0,apad", "-shortest"])
+        args.extend(["-map_metadata", "-1", "-movflags", "+faststart", str(preview)])
+        _ffmpeg(args, lambda t: report(0.55 * _fraction(t, streams.duration or 0), "Preparing playback video"))
 
     report(0.55, "Indexing presentation timestamps")
     index = _probe(preview, "-select_streams", "v:0", "-show_frames", "-show_streams",

@@ -1,16 +1,21 @@
-"""Open seekable artifacts from the configured private Azure Blob container."""
+"""Read and publish artifacts in the configured private Azure Blob container."""
 
+import json
+import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import BinaryIO
 
 from azure.core.exceptions import (
     AzureError,
     ClientAuthenticationError,
     HttpResponseError,
+    ResourceExistsError,
     ResourceNotFoundError,
 )
+from azure.storage.blob import BlobServiceClient, ContainerClient, ContentSettings
 
 
 def connection_string() -> str | None:
@@ -32,6 +37,8 @@ def _storage_errors(operation: str) -> Iterator[None]:
         yield
     except ResourceNotFoundError:
         raise FileNotFoundError("The Azure artifact or its container was not found.") from None
+    except ResourceExistsError:
+        raise FileExistsError("The Azure artifact already exists.") from None
     except AzureError as error:
         if isinstance(error, ClientAuthenticationError) or (
             isinstance(error, HttpResponseError) and error.status_code in (401, 403)
@@ -56,3 +63,53 @@ def open_blob(key: str, *, connection: str) -> Iterator[BinaryIO]:
             raise ValueError("Invalid Azure Blob Storage configuration.") from None
     with _storage_errors("read"), stream:
         yield stream
+
+
+def _service(connection: str) -> BlobServiceClient:
+    try:
+        return BlobServiceClient.from_connection_string(connection, http_logging_level=logging.DEBUG)
+    except ValueError:
+        raise ValueError("Invalid Azure Blob Storage configuration.") from None
+
+
+def _upload(
+    container: ContainerClient, key: str, data: bytes | BinaryIO, content_type: str, *, overwrite: bool = False,
+) -> None:
+    container.upload_blob(
+        key, data, overwrite=overwrite, max_concurrency=1, content_settings=ContentSettings(content_type=content_type),
+    )
+
+
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def read_json(key: str, *, connection: str):
+    _validate_key(key)
+    with _storage_errors("read"), _service(connection) as service:
+        content = service.get_blob_client(_container_name(), key).download_blob().readall()
+    return json.loads(content)
+
+
+def write_json(key: str, value: object, *, connection: str, overwrite: bool = False) -> None:
+    _validate_key(key)
+    data = _json_bytes(value)
+    with _storage_errors("write"), _service(connection) as service:
+        _upload(service.get_container_client(_container_name()), key, data, "application/json", overwrite=overwrite)
+
+
+def upload_import(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    """Upload a complete import attempt, writing its summary last as the completion marker."""
+    _validate_key(key)
+    summary_data = _json_bytes(summary)
+    files = (("preview.mp4", "video/mp4"), ("manifest.json", "application/json"))
+    with _storage_errors("upload"), _service(connection) as service:
+        container = service.get_container_client(_container_name())
+        for name, content_type in files:
+            with (out / name).open("rb") as source:
+                _upload(container, f"{key}/{name}", source, content_type)
+        for index in range(summary["frame_count"]):
+            name = f"frames/{index:06d}.jpg"
+            with (out / name).open("rb") as source:
+                _upload(container, f"{key}/{name}", source, "image/jpeg")
+        _upload(container, f"{key}/summary.json", summary_data, "application/json")

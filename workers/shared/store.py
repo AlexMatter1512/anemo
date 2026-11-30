@@ -13,6 +13,8 @@ import psycopg
 from psycopg import IsolationLevel
 from psycopg.rows import dict_row
 
+from . import azure_storage
+
 DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[2] / ".studio"
 DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
 
@@ -157,7 +159,8 @@ def job_view(row):
     if status in ("queued", "running"):
         key = f"jobs/{row['id']}/{row['generation']}/progress.json"
         try:
-            p = read_json(key)
+            connection = azure_storage.connection_string() if row["kind"] == "import" else None
+            p = azure_storage.read_json(key, connection=connection) if connection else read_json(key)
             result.update(
                 progress=p["progress"], message=p["message"], status=p["status"], step=p.get("step")
             )

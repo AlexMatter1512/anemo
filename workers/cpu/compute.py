@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from shared.azure_storage import connection_string, open_blob
 from shared.store import artifact
 
 from .media import Progress, prepare_video
@@ -10,7 +11,12 @@ from .media import Progress, prepare_video
 def execute(spec: dict, out: Path, report: Progress) -> dict:
     step, params = spec["step"], spec["params"]
     if step == "import":
-        source = artifact(params["source"])
+        source_key = params["source"]
+        connection = connection_string()
+        if connection:
+            with open_blob(source_key, connection=connection) as source:
+                return prepare_video(source, out, report)
+        source = artifact(source_key)
         if not source.is_file():
             raise FileNotFoundError("The uploaded video artifact was not found.")
         return prepare_video(source, out, report)
