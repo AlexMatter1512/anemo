@@ -15,6 +15,7 @@ from project_repository import ProjectProblem, initialize_database
 from routers.annotations import router as annotations_router
 from routers.datasets import router as datasets_router
 from routers.fish import router as fish_router
+from routers.fish_media import router as fish_media_router
 from routers.jobs import router as jobs_router
 from routers.models import router as models_router
 from routers.projects import router as projects_router
@@ -73,6 +74,7 @@ app.include_router(projects_router)
 app.include_router(annotations_router)
 app.include_router(datasets_router)
 app.include_router(fish_router)
+app.include_router(fish_media_router)
 app.include_router(jobs_router)
 app.include_router(models_router)
 app.include_router(runs_router)

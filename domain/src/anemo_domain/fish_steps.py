@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 
-from anemo_domain import store as s
+from anemo_domain import azure_storage, store as s
 from anemo_domain.fish_sampling import sample_indices
 
 from . import fish_builder as builder, fish_track_edits as edits
@@ -95,7 +95,7 @@ def search(db, bid, revision, scope, rank=None, start_frame=None, end_frame=None
     settings = json.loads(build["settings"])
     model = s.detector_record(db, video["project_id"], model_id)
     checkpoint = model["checkpoint"]
-    if checkpoint and not s.artifact(checkpoint).is_file():
+    if checkpoint and not azure_storage.connection_string() and not s.artifact(checkpoint).is_file():
         raise s.Problem(422, "The selected detector checkpoint is missing from this workspace.")
     skip_if_pending(db, build)
     run = {"scope": scope, "rank": rank, "start_frame": first, "end_frame": last,

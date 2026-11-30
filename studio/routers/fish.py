@@ -28,6 +28,17 @@ class MotionStep(BaseModel):
     skip: bool = False
 
 
+class DetectorStep(BaseModel):
+    revision: int = Field(ge=0)
+    model_id: Name = store.MEGAFISH_ID
+    scope: Literal["ranked", "range", "full"]
+    rank: int | None = Field(default=None, ge=1, strict=True)
+    start_frame: int | None = Field(default=None, ge=0, strict=True)
+    end_frame: int | None = Field(default=None, ge=0, strict=True)
+    detector_confidence: float = Field(default=0.2, gt=0, le=1, allow_inf_nan=False)
+    sample_fps: float | None = Field(default=None, gt=0, le=60, allow_inf_nan=False)
+
+
 @router.post("/api/videos/{video_id}/fish-builds", status_code=201)
 def create_build(video_id: str, body: CreateBuild) -> dict:
     with store.database(write=True) as db:
@@ -46,6 +57,14 @@ def get_build(build_id: str) -> dict:
 def motion_step(build_id: str, body: MotionStep) -> dict:
     with store.database(write=True) as db:
         fish_steps.motion(db, build_id, **body.model_dump())
+        build = store.one(db, "fish_builds", build_id)
+    return builder.detail(build)
+
+
+@router.post("/api/fish-builds/{build_id}/detect")
+def detect_step(build_id: str, body: DetectorStep) -> dict:
+    with store.database(write=True) as db:
+        fish_steps.search(db, build_id, **body.model_dump(exclude_unset=True))
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 

@@ -2,16 +2,18 @@
 
 import json
 import math
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-from cpu.media import Progress, read_indexed_frame
+from cpu.indexed_media import IndexedMedia, as_indexed_media
+from cpu.media import Progress
 from cpu.motion import _CHART_LIMIT, MotionTimelineWriter, load_timeline, measure_intervals
 from anemo_domain.fish_sampling import sample_indices
 
-from .detection import _device, _load_model, predict_indexed_frames
+from .detection import _device, _load_model, _predict_frames, predict_indexed_frames
 from .fish_crops import FishCropTracker
 from .fish_detector import FishDetector, INPUT_SIZE
 
@@ -45,13 +47,21 @@ def _record_sample(timeline, frame, timestamp, detections, peak_score, bucket_wi
 
 def _search_samples(media, indices, detector, checkpoint, confidence, report):
     if checkpoint is None:
+        read_frame = as_indexed_media(media).read_frame
         for index in indices:
-            frame = read_indexed_frame(media, index)
+            frame = read_frame(index)
             boxes, scores = detector.predict(frame, confidence=confidence)
             yield index, frame, boxes, scores, None, detector.peak_score
         return
     frames = [{"index": index} for index in indices]
-    results = predict_indexed_frames(detector, checkpoint, media, frames, confidence, set(), report, input_size=INPUT_SIZE)
+    if isinstance(media, Path):
+        results = predict_indexed_frames(
+            detector, checkpoint, media, frames, confidence, set(), report, input_size=INPUT_SIZE,
+        )
+    else:
+        results = _predict_frames(
+            detector, checkpoint, frames, media.read_frame, confidence, set(), report, input_size=INPUT_SIZE,
+        )
     for item, result in zip(frames, results, strict=True):
         boxes = result.boxes
         if boxes is None:
@@ -62,7 +72,7 @@ def _search_samples(media, indices, detector, checkpoint, confidence, report):
         yield item["index"], result.orig_img, boxes.xyxy.tolist(), scores, labels, max(scores, default=None)
 
 
-def detect_tracks(media: Path, out: Path, settings: dict, report: Progress) -> dict:
+def detect_tracks(media: Path | IndexedMedia, out: Path, settings: dict, report: Progress) -> dict:
     frames, timeline = load_timeline(media, settings)
     scope = timeline["interval_scope"]
     confidence = timeline["detector"]["confidence"]
@@ -130,6 +140,27 @@ def detect_tracks(media: Path, out: Path, settings: dict, report: Progress) -> d
     })
 
 
+def _open_image(media: Path | IndexedMedia, index: int) -> Image.Image:
+    if isinstance(media, Path):
+        return Image.open(media / "frames" / f"{index:06d}.jpg")
+    return Image.fromarray(media.read_frame(index)[..., ::-1])
+
+
+def make_thumbnails(media: Path | IndexedMedia, folder: Path, detections: list[dict], *, thumbnail_path) -> None:
+    """Render crop previews from the indexed frame and the stored crop rectangle."""
+    (folder / "thumbnails").mkdir(exist_ok=True)
+    views = defaultdict(list)
+    for track in detections:
+        for crop in track["candidates"]:
+            views[crop["frame"]].append((track["id"], crop))
+    for index, crops in views.items():
+        with _open_image(media, index) as image:
+            for track_id, crop in crops:
+                view = image.crop(crop["crop_box"])
+                view.thumbnail((480, 320))
+                view.save(thumbnail_path(folder, track_id, crop["id"]), "JPEG", quality=86)
+
+
 def _fish_taxa(classifier, candidates):
     fish_classes = {"Actinopterygii", "Elasmobranchii", "Holocephali", "Petromyzonti",
                     "Myxini", "Coelacanthi", "Dipneusti", "Chondrichthyes"}
@@ -173,7 +204,7 @@ def _score_track(classifier, media, track, embeddings, names, inverse, common):
     images = []
     for key in keys:
         crop = candidates[key]
-        with Image.open(media / "frames" / f"{crop['frame']:06d}.jpg") as frame:
+        with _open_image(media, crop["frame"]) as frame:
             images.append(frame.crop(crop["crop_box"]).convert("RGB"))
     predictions = classifier.create_probabilities_for_images(images, keys, embeddings)
     per_crop = np.stack([np.bincount(inverse, weights=predictions[k].numpy(), minlength=len(names))
@@ -207,7 +238,7 @@ def _classify(media, tracks, settings, device, report):
     return {"model": BIOCLIP, "device": device, "candidate_count": len(names), "tracks": predictions}
 
 
-def identify_tracks(media: Path, tracks: list[dict], out: Path, settings: dict, report: Progress) -> dict:
+def identify_tracks(media: Path | IndexedMedia, tracks: list[dict], out: Path, settings: dict, report: Progress) -> dict:
     if not tracks:
         return _save(out, "species.json", {"model": BIOCLIP, "candidate_count": 0, "tracks": []})
     device = _device()

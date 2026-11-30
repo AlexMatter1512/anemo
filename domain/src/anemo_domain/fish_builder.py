@@ -18,22 +18,6 @@ def thumbnail_path(folder, track_id, crop_id):
     return folder / "thumbnails" / f"{key}.jpg"
 
 
-def make_thumbnails(media, folder, detections):
-    from PIL import Image
-
-    (folder / "thumbnails").mkdir(exist_ok=True)
-    views = defaultdict(list)
-    for track in detections:
-        for crop in track["candidates"]:
-            views[crop["frame"]].append((track["id"], crop))
-    for frame, crops in views.items():
-        with Image.open(media / "frames" / f"{frame:06d}.jpg") as image:
-            for tid, crop in crops:
-                view = image.crop(crop["crop_box"])
-                view.thumbnail((480, 320))
-                view.save(thumbnail_path(folder, tid, crop["id"]), "JPEG", quality=86)
-
-
 def job_status(db, job, status, message):
     params = json.loads(job["params"])
     bid = params["build_id"]

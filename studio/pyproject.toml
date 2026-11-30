@@ -6,6 +6,7 @@ dependencies = [
     "anemo-domain",
     "azure-storage-blob==12.31.1",
     "fastapi==0.165.0",
+    "pillow==13.0.0",
     "psycopg[binary]==3.3.3",
     "python-multipart==0.0.34",
     "temporalio==1.36.1",

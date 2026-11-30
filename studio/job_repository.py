@@ -11,7 +11,7 @@ from project_repository import database
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion"}
+SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion", "fish_search"}
 
 
 class JobConflict(Exception):

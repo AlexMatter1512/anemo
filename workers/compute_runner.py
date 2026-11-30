@@ -30,6 +30,7 @@ AZURE_OUTPUTS = {
     "analysis": ("Publishing analysis results", azure_storage.upload_analysis),
     "track": ("Publishing tracking masks", azure_storage.upload_track),
     "fish_motion": ("Publishing motion analysis", azure_storage.upload_motion),
+    "fish_search": ("Publishing fish observations", azure_storage.upload_fish_tracks),
 }
 
 
@@ -72,7 +73,7 @@ def run(role: str, request: Path) -> int:
                 overwrite=True,
             )
             live_timeline = request.parent / "timeline.json"
-            if step == "fish_motion" and live_timeline.is_file():
+            if step in {"fish_motion", "fish_search"} and live_timeline.is_file():
                 azure_storage.write_json(
                     f"{key}/live-timeline.json", json.loads(live_timeline.read_text()),
                     connection=connection, overwrite=True,

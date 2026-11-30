@@ -4,13 +4,27 @@ import json
 
 from anemo_domain import azure_storage
 from anemo_domain import store as s
+from cpu.indexed_media import open_indexed_media
+
+
+def _stage_checkpoint(key, destination, container):
+    from .assets import builtin_checkpoint
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        azure_storage.download_file(key, destination, container=container)
+        return str(destination)
+    except FileNotFoundError:
+        fallback = builtin_checkpoint(key)
+        if fallback is None:
+            raise
+        return str(fallback)
 
 
 def _analyze_azure(params, out, report, *, connection):
     import cv2
     import numpy as np
 
-    from .assets import builtin_checkpoint
     from .detection import analyze_indexed_frames
 
     media_key = params["media"]
@@ -31,15 +45,7 @@ def _analyze_azure(params, out, report, *, connection):
         for key in dict.fromkeys([selected, *ancestors]):
             if key is None:
                 continue
-            path = out / "checkpoints" / f"{len(checkpoints)}.pt"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                azure_storage.download_file(key, path, container=container)
-            except FileNotFoundError:
-                path = builtin_checkpoint(key)
-                if path is None:
-                    raise
-            checkpoints[key] = str(path)
+            checkpoints[key] = _stage_checkpoint(key, out / "checkpoints" / f"{len(checkpoints)}.pt", container)
 
         return analyze_indexed_frames(
             load_frames, read_frame, checkpoints.get(selected), params["confidence"], out, report,
@@ -65,19 +71,23 @@ def execute(spec, out, report):
             ancestor_checkpoints=[str(s.artifact(key)) for key in params.get("ancestor_checkpoints", [])],
         )
     if step in {"fish_detect", "fish_search"}:
-        from .fish import detect_tracks
+        from .fish import detect_tracks, make_thumbnails
+        from anemo_domain.fish_builder import thumbnail_path
 
-        media = s.artifact(params["media"])
         settings = params["settings"]
         if step == "fish_search":
             settings = {**settings, "analysis_step": "search"}
-            if params.get("checkpoint"):
-                settings["checkpoint"] = str(s.artifact(params["checkpoint"]))
-        detections = detect_tracks(media, out, settings, report)
-        if step == "fish_detect":
-            from anemo_domain.fish_builder import make_thumbnails
-
-            make_thumbnails(media, out, detections["tracks"])
+        if checkpoint := params.get("checkpoint"):
+            connection = azure_storage.connection_string()
+            if connection:
+                with azure_storage.artifact_container(connection=connection) as container:
+                    settings["checkpoint"] = _stage_checkpoint(checkpoint, out / "weights" / "model.pt", container)
+            else:
+                settings["checkpoint"] = str(s.artifact(checkpoint))
+        with open_indexed_media(params["media"]) as media:
+            detections = detect_tracks(media, out, settings, report)
+            if step == "fish_detect":
+                make_thumbnails(media, out, detections["tracks"], thumbnail_path=thumbnail_path)
         return {"tracks": len(detections["tracks"]), "sampled_frames": detections["sampled_frames"]}
     if step == "fish_identify":
         from .fish import identify_tracks
