@@ -65,6 +65,10 @@ def initialize_database() -> None:
                 id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT, checkpoint TEXT,
                 classes TEXT, parent_model_id TEXT, dataset_ids TEXT, metrics TEXT, created_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS datasets (
+                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
+                name TEXT, snapshot TEXT, frame_count INTEGER, created_at TEXT
+            );
             CREATE INDEX IF NOT EXISTS pending_jobs ON jobs (dispatched, status);
             CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs (project_id, created_at DESC NULLS LAST, id DESC);
             CREATE INDEX IF NOT EXISTS videos_by_project ON videos (project_id, created_at DESC NULLS LAST, id DESC);
@@ -184,6 +188,11 @@ def project_detail(project_id: str) -> dict:
         classes = db.execute(
             "SELECT id, name FROM classes WHERE project_id=%s ORDER BY name, id", (project_id,),
         ).fetchall()
+        datasets = db.execute(
+            """SELECT id, video_id, name, created_at, frame_count
+               FROM datasets WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
+            (project_id,),
+        ).fetchall()
         models = db.execute(
             """SELECT id, name, checkpoint, classes, parent_model_id, dataset_ids, metrics, created_at
                FROM models WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
@@ -204,7 +213,7 @@ def project_detail(project_id: str) -> dict:
             )})
     return {
         **project, "videos": videos, "models": [*BUILTIN_MODELS, *map(_project_model, models)],
-        "jobs": views, "runs": runs, "classes": classes, "datasets": [], "fish_builds": [],
+        "jobs": views, "runs": runs, "classes": classes, "datasets": datasets, "fish_builds": [],
     }
 
 
