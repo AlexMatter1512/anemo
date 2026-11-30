@@ -181,6 +181,9 @@ def project_detail(project_id: str) -> dict:
         if project is None:
             raise ProjectProblem(404, "Project does not exist.")
         videos = _project_videos(db, project_id)
+        classes = db.execute(
+            "SELECT id, name FROM classes WHERE project_id=%s ORDER BY name, id", (project_id,),
+        ).fetchall()
         models = db.execute(
             """SELECT id, name, checkpoint, classes, parent_model_id, dataset_ids, metrics, created_at
                FROM models WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
@@ -201,7 +204,7 @@ def project_detail(project_id: str) -> dict:
             )})
     return {
         **project, "videos": videos, "models": [*BUILTIN_MODELS, *map(_project_model, models)],
-        "jobs": views, "runs": runs, "classes": [], "datasets": [], "fish_builds": [],
+        "jobs": views, "runs": runs, "classes": classes, "datasets": [], "fish_builds": [],
     }
 
 

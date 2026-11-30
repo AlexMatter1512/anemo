@@ -8,8 +8,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from annotation_repository import initialize_annotations
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
+from routers.annotations import router as annotations_router
 from routers.jobs import router as jobs_router
 from routers.projects import router as projects_router
 from routers.runs import router as runs_router
@@ -29,6 +31,7 @@ async def lifespan(_app: FastAPI):
     logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 
     await asyncio.to_thread(initialize_database)
+    await asyncio.to_thread(initialize_annotations)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")
     try:
         yield
@@ -52,6 +55,7 @@ def health() -> dict[str, str]:
 
 
 app.include_router(projects_router)
+app.include_router(annotations_router)
 app.include_router(jobs_router)
 app.include_router(runs_router)
 app.include_router(videos_router)
