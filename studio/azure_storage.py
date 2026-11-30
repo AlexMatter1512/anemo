@@ -1,5 +1,6 @@
 """Access artifacts in Studio's private Azure Blob container."""
 
+import json
 import os
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -7,7 +8,7 @@ from dataclasses import dataclass
 
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceNotFoundError
-from azure.storage.blob import BlobClient
+from azure.storage.blob import BlobClient, ContentSettings
 
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 
@@ -45,6 +46,25 @@ def _read_errors() -> Iterator[None]:
 def read_blob(key: str) -> bytes:
     with _read_errors(), blob_client(key) as blob:
         return blob.download_blob().readall()
+
+
+def write_json(key: str, value: object) -> None:
+    data = json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    try:
+        with blob_client(key) as blob:
+            blob.upload_blob(data, overwrite=False, content_settings=ContentSettings(content_type="application/json"))
+    except (AzureError, OSError, ValueError):
+        raise StorageError("Could not save the artifact to storage.") from None
+
+
+def delete_blob(key: str) -> None:
+    try:
+        with blob_client(key) as blob:
+            blob.delete_blob()
+    except ResourceNotFoundError:
+        return
+    except (AzureError, OSError, ValueError):
+        raise StorageError("Could not remove the artifact from storage.") from None
 
 
 def _download_chunks(chunks: Iterator[bytes]) -> Iterator[bytes]:

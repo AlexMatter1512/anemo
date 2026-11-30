@@ -9,6 +9,7 @@ from pydantic import BaseModel, StringConstraints
 
 import annotation_repository as annotations
 import azure_storage
+from project_repository import public_job
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -58,3 +59,16 @@ def save_annotation(video_id: str, body: annotations.Annotation, response: Respo
 def get_masks(video_id: str, index: int, response: Response) -> dict:
     with _annotation_response(response, video_id, "read"):
         return annotations.frame_masks(annotations.get_annotation(video_id), index)
+
+
+@router.post("/api/videos/{video_id}/track", status_code=202)
+def create_track(video_id: str, body: annotations.TrackRequest) -> dict:
+    try:
+        job = annotations.create_track(video_id, body)
+    except psycopg.Error as error:
+        logger.warning("Tracking could not be queued video_id=%r sqlstate=%s", video_id, error.sqlstate)
+        raise HTTPException(503, "Could not queue tracking.") from None
+    except azure_storage.StorageError:
+        logger.warning("Tracking input could not be saved video_id=%r", video_id)
+        raise HTTPException(503, "Could not save the tracking input to storage.") from None
+    return public_job(job, read_progress=False)

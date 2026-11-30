@@ -19,7 +19,7 @@ from project_repository import database
 
 log = logging.getLogger(__name__)
 CONTROL_QUEUE = "studio-control"
-JOB_STEPS = {"import": ["import"], "analysis": ["analysis"]}
+JOB_STEPS = {"import": ["import"], "analysis": ["analysis"], "track": ["track"]}
 
 
 def _pending_jobs() -> list[DictRow]:

@@ -1,5 +1,6 @@
 """Read and transition job state in the Studio metadata store."""
 
+import json
 import logging
 
 from psycopg.rows import DictRow
@@ -8,8 +9,8 @@ from project_repository import database
 
 
 logger = logging.getLogger(__name__)
-# Other job kinds need their annotation or build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis"}
+# Other job kinds need their build state handled alongside the job.
+SUPPORTED_JOB_KINDS = {"import", "analysis", "track"}
 
 
 class JobConflict(Exception):
@@ -63,6 +64,18 @@ def retry_job(job_id: str) -> DictRow | None:
         ).fetchone()
         if job["kind"] == "import":
             db.execute("UPDATE videos SET status='processing' WHERE id=%s", (job["video_id"],))
+        elif job["kind"] == "track":
+            params = json.loads(job["params"])
+            updated = db.execute(
+                """
+                UPDATE annotations SET active_track=%s FROM videos
+                WHERE annotations.video_id=videos.id AND videos.id=%s AND annotations.revision=%s
+                    AND videos.status='ready' AND videos.media_key=%s
+                """,
+                (job_id, job["video_id"], params["revision"], params["media"]),
+            )
+            if not updated.rowcount:
+                raise JobConflict("The video or its annotations changed. Start tracking the current revision.")
 
     logger.info("Job retry queued job_id=%s generation=%s kind=%s", job_id, queued["generation"], job["kind"])
     return queued

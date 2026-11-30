@@ -2,9 +2,11 @@
 
 import json
 import logging
-from typing import Annotated
+from datetime import UTC, datetime
+from typing import Annotated, Literal
 from uuid import uuid4
 
+from psycopg import Connection
 from psycopg.errors import UniqueViolation
 from psycopg.rows import DictRow
 from pydantic import BaseModel, Field, StringConstraints, model_validator
@@ -48,6 +50,12 @@ class Annotation(BaseModel):
     objects: list[Instance]
     prompts: list[Prompt]
     reviews: list[Review]
+
+
+class TrackRequest(BaseModel):
+    revision: int = Field(ge=0)
+    mode: Literal["preview", "propagate"]
+    frame: int = Field(ge=0)
 
 
 def initialize_annotations() -> None:
@@ -96,25 +104,29 @@ def _validate_document(body: Annotation, classes: set[str], frame_count: int) ->
         raise ProjectProblem(422, "Review ranges must use valid frames and project classes")
 
 
+def _ready_revision(db: Connection[DictRow], video_id: str, revision: int) -> DictRow:
+    row = db.execute(
+        """
+        SELECT annotations.*, videos.status, videos.project_id, videos.frame_count, videos.media_key
+        FROM videos LEFT JOIN annotations ON annotations.video_id=videos.id
+        WHERE videos.id=%s
+        """,
+        (video_id,),
+    ).fetchone()
+    if row is None:
+        raise ProjectProblem(404, "Video does not exist")
+    if row["status"] != "ready":
+        raise ProjectProblem(409, "Video preparation must finish first")
+    if row["video_id"] is None:
+        raise ProjectProblem(404, "Video does not exist")
+    if row["revision"] != revision:
+        raise ProjectProblem(409, "Annotations changed. Reload this video before saving.")
+    return row
+
+
 def save_annotation(video_id: str, body: Annotation) -> DictRow:
     with database(write=True) as db:
-        row = db.execute(
-            """
-            SELECT annotations.*, videos.status, videos.project_id, videos.frame_count
-            FROM videos LEFT JOIN annotations ON annotations.video_id=videos.id
-            WHERE videos.id=%s
-            """,
-            (video_id,),
-        ).fetchone()
-        if row is None:
-            raise ProjectProblem(404, "Video does not exist")
-        if row["status"] != "ready":
-            raise ProjectProblem(409, "Video preparation must finish first")
-        if row["video_id"] is None:
-            raise ProjectProblem(404, "Video does not exist")
-        if row["revision"] != body.revision:
-            raise ProjectProblem(409, "Annotations changed. Reload this video before saving.")
-
+        row = _ready_revision(db, video_id, body.revision)
         classes = {
             record["id"] for record in
             db.execute("SELECT id FROM classes WHERE project_id=%s", (row["project_id"],))
@@ -139,6 +151,51 @@ def save_annotation(video_id: str, body: Annotation) -> DictRow:
         ).fetchone()
     logger.info("Annotation saved video_id=%s revision=%s", video_id, revision)
     return saved
+
+
+def create_track(video_id: str, body: TrackRequest) -> DictRow:
+    with database() as db:
+        annotation = _ready_revision(db, video_id, body.revision)
+    if not annotation["media_key"]:
+        raise ProjectProblem(409, "Video preparation must finish first")
+
+    document = json.loads(annotation["document"])
+    prompts = document.get("prompts", [])
+    if body.frame >= (annotation["frame_count"] or 0) or not prompts:
+        raise ProjectProblem(422, "Choose a video frame and add a foreground click first")
+    if body.mode == "propagate" and {obj["id"] for obj in document["objects"]} != {
+        prompt["object_id"] for prompt in prompts if prompt["positive"]
+    }:
+        raise ProjectProblem(422, "Add a foreground click to every object before tracking")
+
+    job_id = uuid4().hex
+    key = f"inputs/{job_id}/annotation.json"
+    azure_storage.write_json(key, document)
+    params = {**body.model_dump(), "media": annotation["media_key"], "document": key}
+
+    try:
+        with database(write=True) as db:
+            current = _ready_revision(db, video_id, body.revision)
+            if (current["media_key"], current["frame_count"]) != (annotation["media_key"], annotation["frame_count"]):
+                raise ProjectProblem(409, "Video preparation changed. Reload this video before tracking.")
+            job = db.execute(
+                """
+                INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at)
+                VALUES (%s, %s, %s, 'track', 'queued', %s, %s) RETURNING *
+                """,
+                (job_id, current["project_id"], video_id, json.dumps(params), datetime.now(UTC).isoformat()),
+            ).fetchone()
+            db.execute("UPDATE annotations SET active_track=%s WHERE video_id=%s", (job_id, video_id))
+    except ProjectProblem:
+        # A failed precondition precedes the job insert. A database error can leave the commit outcome unknown.
+        try:
+            azure_storage.delete_blob(key)
+        except azure_storage.StorageError:
+            logger.warning("Unused tracking input could not be removed video_id=%s job_id=%s", video_id, job_id)
+        raise
+
+    logger.info("Tracking queued video_id=%s job_id=%s revision=%s mode=%s", video_id, job_id, body.revision, body.mode)
+    return job
 
 
 def _read_masks(key: str) -> dict:
