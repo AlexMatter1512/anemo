@@ -3,10 +3,12 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from typing import Annotated
 
 import psycopg
 from fastapi import APIRouter, HTTPException, Query, Response
+from PIL import Image
 from pydantic import BaseModel, Field, StringConstraints
 
 import azure_storage
@@ -68,6 +70,15 @@ def get_thumbnail(project_id: str, video_id: str, index: int) -> Response:
             contents = azure_storage.read_blob(key)
         except FileNotFoundError:
             raise HTTPException(404, "Frame is unavailable.") from None
+        try:
+            with Image.open(BytesIO(contents)) as frame, BytesIO() as thumbnail:
+                if frame.width > 360 or frame.height > 240:
+                    frame.draft("RGB", (360, 240))
+                    frame.thumbnail((360, 240))
+                    frame.save(thumbnail, "JPEG", quality=82)
+                    contents = thumbnail.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise azure_storage.StorageError("Could not render the dataset thumbnail.") from None
     return Response(contents, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
