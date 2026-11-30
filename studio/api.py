@@ -1,17 +1,38 @@
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from dispatch import dispatch_loop
 from project_repository import initialize_database
 from routers.projects import router as projects_router
+from routers.videos import router as videos_router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    initialize_database()
-    yield
+    formatter = logging.Formatter(
+        "%(asctime)s.%(msecs)03dZ %(levelname)s %(name)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    formatter.converter = time.gmtime
+    handler = logging.StreamHandler()
+    handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
+
+    await asyncio.to_thread(initialize_database)
+    dispatcher = asyncio.create_task(dispatch_loop(), name="import-dispatch")
+    try:
+        yield
+    finally:
+        dispatcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await dispatcher
 
 
 app = FastAPI(title="Anemo Studio", lifespan=lifespan)
@@ -23,6 +44,7 @@ def health() -> dict[str, str]:
 
 
 app.include_router(projects_router)
+app.include_router(videos_router)
 
 web_build = Path(__file__).resolve().parents[1] / "web" / "build"
 if (web_build / "index.html").is_file():

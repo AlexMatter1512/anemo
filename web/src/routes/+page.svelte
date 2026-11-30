@@ -1,6 +1,9 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { toggleMode } from 'mode-watcher';
+	import VideoLibrary from '#lib/components/VideoLibrary.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
@@ -16,6 +19,9 @@
 	let name = $state('');
 	let submitting = $state(false);
 	let formError = $state<{ message: string; invalidName: boolean } | null>(null);
+	let mounted = $state(false);
+	const projectId = $derived(mounted ? page.url.searchParams.get('project') : null);
+	const selectedProject = $derived(projects?.find((project) => project.id === projectId));
 
 	function requestProjects(init?: RequestInit) {
 		return fetch('/api/projects', {
@@ -36,6 +42,7 @@
 	}
 
 	onMount(() => {
+		mounted = true;
 		void loadProjects();
 	});
 
@@ -74,7 +81,7 @@
 </script>
 
 <svelte:head>
-	<title>Projects | Anemo Studio</title>
+	<title>{selectedProject ? `Video library · ${selectedProject.name}` : 'Projects'} | Anemo Studio</title>
 </svelte:head>
 
 <div class="min-h-screen bg-muted/30">
@@ -89,77 +96,101 @@
 	</header>
 
 	<main class="mx-auto max-w-4xl px-5 py-10 sm:px-8 sm:py-14">
-		<h1 class="mb-6 text-3xl font-semibold tracking-tight">Projects</h1>
-		<form onsubmit={createProject} class="mb-6">
-			<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-				<div class="grid w-full gap-2 sm:max-w-sm">
-					<label for="project-name" class="text-sm font-medium">Project name</label>
-					<Input
-						id="project-name"
-						name="name"
-						type="text"
-						bind:value={name}
-						required
-						disabled={submitting}
-						aria-invalid={formError?.invalidName || undefined}
-						aria-describedby={formError?.invalidName ? 'create-project-error' : undefined}
-					/>
+		{#if projectId !== null}
+			<Button href={resolve('/')} size="sm" variant="outline" class="mb-5 gap-2">
+				<span aria-hidden="true">←</span> All projects
+			</Button>
+			{#if selectedProject}
+				{#key selectedProject.id}
+					<VideoLibrary projectId={selectedProject.id} projectName={selectedProject.name} />
+				{/key}
+			{:else if projects === undefined}
+				<p role="status" class="text-sm text-muted-foreground">Loading project…</p>
+			{:else if projects === null}
+				<div class="rounded-xl border bg-card p-5 text-sm">
+					<p role="alert" class="text-muted-foreground">Couldn’t load the project.</p>
+					<Button variant="outline" size="sm" class="mt-3" onclick={loadProjects}>Retry</Button>
 				</div>
-				<Button
-					type="submit"
-					size="sm"
-					class="self-start sm:self-auto"
-					disabled={submitting || projects === undefined}
-				>
-					{submitting ? 'Creating…' : 'Create project'}
-				</Button>
-			</div>
-			{#if formError}
-				<p id="create-project-error" role="alert" class="mt-2 text-sm text-destructive">
-					{formError.message}
-				</p>
+			{:else}
+				<h1 class="text-3xl font-semibold tracking-tight">Project unavailable</h1>
+				<p class="mt-2 text-sm text-muted-foreground">Choose a project from the list.</p>
 			{/if}
-		</form>
+		{:else}
+			<h1 class="mb-6 text-3xl font-semibold tracking-tight">Projects</h1>
+			<form onsubmit={createProject} class="mb-6">
+				<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+					<div class="grid w-full gap-2 sm:max-w-sm">
+						<label for="project-name" class="text-sm font-medium">Project name</label>
+						<Input
+							id="project-name"
+							name="name"
+							type="text"
+							bind:value={name}
+							required
+							disabled={submitting}
+							aria-invalid={formError?.invalidName || undefined}
+							aria-describedby={formError?.invalidName ? 'create-project-error' : undefined}
+						/>
+					</div>
+					<Button
+						type="submit"
+						size="sm"
+						class="self-start sm:self-auto"
+						disabled={submitting || projects === undefined}
+					>
+						{submitting ? 'Creating…' : 'Create project'}
+					</Button>
+				</div>
+				{#if formError}
+					<p id="create-project-error" role="alert" class="mt-2 text-sm text-destructive">
+						{formError.message}
+					</p>
+				{/if}
+			</form>
 
-		<div class="overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs">
-			<Table.Root class="table-fixed" aria-label="Projects">
-				<Table.Header class="bg-muted/50">
-					<Table.Row>
-						<Table.Head scope="col" class="px-4">Name</Table.Head>
-						<Table.Head scope="col" class="w-36 px-4 text-right sm:w-44">Created</Table.Head>
-					</Table.Row>
-				</Table.Header>
-				<Table.Body>
-					{#if projects === undefined}
+			<div class="overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs">
+				<Table.Root class="table-fixed" aria-label="Projects">
+					<Table.Header class="bg-muted/50">
 						<Table.Row>
-							<Table.Cell colspan={2} class="px-4 py-6 text-muted-foreground">
-								<span role="status">Loading projects…</span>
-							</Table.Cell>
+							<Table.Head scope="col" class="px-4">Name</Table.Head>
+							<Table.Head scope="col" class="w-36 px-4 text-right sm:w-44">Created</Table.Head>
 						</Table.Row>
-					{:else if projects === null}
-						<Table.Row>
-							<Table.Cell colspan={2} class="px-4 py-6 whitespace-normal text-muted-foreground">
-								Couldn’t load projects. Check that the API is running and reload.
-							</Table.Cell>
-						</Table.Row>
-					{:else}
-						{#each projects as project (project.id)}
+					</Table.Header>
+					<Table.Body>
+						{#if projects === undefined}
 							<Table.Row>
-								<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word font-medium">
-									{project.name}
+								<Table.Cell colspan={2} class="px-4 py-6 text-muted-foreground">
+									<span role="status">Loading projects…</span>
 								</Table.Cell>
-								<Table.Cell class="px-4 py-3 text-right text-muted-foreground">
-									<time datetime={project.created_at}>{createdDate.format(new Date(project.created_at))}</time>
+							</Table.Row>
+						{:else if projects === null}
+							<Table.Row>
+								<Table.Cell colspan={2} class="px-4 py-6 whitespace-normal text-muted-foreground">
+									Couldn’t load projects. Check that the API is running and reload.
 								</Table.Cell>
 							</Table.Row>
 						{:else}
-							<Table.Row>
-								<Table.Cell colspan={2} class="px-4 py-6 text-muted-foreground">No projects yet.</Table.Cell>
-							</Table.Row>
-						{/each}
-					{/if}
-				</Table.Body>
-			</Table.Root>
-		</div>
+							{#each projects as project (project.id)}
+								<Table.Row>
+									<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word font-medium">
+										<a
+											href={`${resolve('/')}?project=${encodeURIComponent(project.id)}`}
+											class="rounded-sm text-emerald-800 underline-offset-4 hover:underline focus-visible:outline-2 dark:text-emerald-200"
+										>{project.name}</a>
+									</Table.Cell>
+									<Table.Cell class="px-4 py-3 text-right text-muted-foreground">
+										<time datetime={project.created_at}>{createdDate.format(new Date(project.created_at))}</time>
+									</Table.Cell>
+								</Table.Row>
+							{:else}
+								<Table.Row>
+									<Table.Cell colspan={2} class="px-4 py-6 text-muted-foreground">No projects yet.</Table.Cell>
+								</Table.Row>
+							{/each}
+						{/if}
+					</Table.Body>
+				</Table.Root>
+			</div>
+		{/if}
 	</main>
 </div>

@@ -1,0 +1,97 @@
+"""Dispatch committed video imports from PostgreSQL to Temporal."""
+
+import asyncio
+import json
+import logging
+import os
+from datetime import timedelta
+
+import psycopg
+from psycopg.rows import DictRow
+from temporalio.client import Client
+from temporalio.common import WorkflowIDReusePolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError
+
+from project_repository import database
+
+
+log = logging.getLogger(__name__)
+CONTROL_QUEUE = "studio-control"
+
+
+def _pending_jobs() -> list[DictRow]:
+    with database() as db:
+        return db.execute(
+            """
+            SELECT id, generation, kind, params FROM jobs
+            WHERE kind='import' AND status='queued' AND dispatched=0
+            ORDER BY created_at NULLS LAST, id LIMIT 32
+            """
+        ).fetchall()
+
+
+def _acknowledge(job_id: str, generation: int) -> bool:
+    with database(write=True) as db:
+        updated = db.execute(
+            """
+            UPDATE jobs SET dispatched=1
+            WHERE id=%s AND generation=%s AND kind='import' AND status='queued' AND dispatched=0
+            """,
+            (job_id, generation),
+        )
+        return updated.rowcount == 1
+
+
+async def _dispatch_job(client: Client, job: DictRow) -> None:
+    job_id, generation = job["id"], job["generation"]
+    workflow_id = f"studio-{job_id}-{generation}"
+    try:
+        params = json.loads(job["params"])
+    except (TypeError, ValueError):
+        log.error("Invalid import job parameters job_id=%s generation=%s", job_id, generation)
+        return
+
+    spec = {"id": job_id, "generation": generation, "kind": job["kind"], "params": params, "steps": ["import"]}
+    outcome = "started"
+    try:
+        await client.start_workflow(
+            "StudioJob", spec, id=workflow_id, task_queue=CONTROL_QUEUE,
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE, rpc_timeout=timedelta(seconds=5),
+        )
+    except WorkflowAlreadyStartedError:
+        outcome = "already_started"
+
+    acknowledged = await asyncio.to_thread(_acknowledge, job_id, generation)
+    log.info(
+        "Import dispatch processed job_id=%s generation=%s workflow_id=%s outcome=%s acknowledged=%s",
+        job_id, generation, workflow_id, outcome, acknowledged,
+    )
+
+
+async def dispatch_loop() -> None:
+    address = os.environ.get("TEMPORAL_ADDRESS") or "127.0.0.1:7233"
+    namespace = os.environ.get("TEMPORAL_NAMESPACE") or "default"
+    client = None
+    log.info("Import dispatcher started namespace=%s task_queue=%s", namespace, CONTROL_QUEUE)
+    while True:
+        delay = 0.4
+        try:
+            pending = await asyncio.to_thread(_pending_jobs)
+            if pending:
+                if client is None:
+                    async with asyncio.timeout(5):
+                        client = await Client.connect(address, namespace=namespace)
+                for job in pending:
+                    await _dispatch_job(client, job)
+        except psycopg.Error as error:
+            delay = 3
+            log.warning("Import dispatcher database request failed sqlstate=%s error_type=%s",
+                        error.sqlstate, type(error).__name__)
+        except (RPCError, OSError, RuntimeError, ValueError) as error:
+            delay = 3
+            client = None
+            status = error.status.name if isinstance(error, RPCError) else None
+            log.warning("Import dispatcher Temporal request failed rpc_status=%s error_type=%s",
+                        status, type(error).__name__)
+        await asyncio.sleep(delay)
