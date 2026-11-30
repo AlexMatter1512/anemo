@@ -2,7 +2,8 @@
 	import { tick } from 'svelte';
 	import { api, media, type Manifest, type Video } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { fishError, fishPath, type ExactFrame, type FishBuildDetail, type Timeline } from './fish-workflow.js';
+	import { fishError, fishPath, type ExactFrame, type FishBuildDetail, type Timeline, type TimelineFrame } from './fish-workflow.js';
+	import FishEvidenceBrowser from './FishEvidenceBrowser.svelte';
 	import FishMotionChart from './FishMotionChart.svelte';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
@@ -16,14 +17,39 @@
 	let imageFailedAt = $state(-1);
 	let selected = $state(0);
 	let inspector = $state<HTMLDivElement>();
+	const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 	let count = $derived(video.frame_count ?? 0);
 	let position = $derived(exact?.frame === selected ? exact.result : null);
-	let boxes = $derived(position ? [...position.boxes, ...position.added_boxes] : []);
-	let motion = $derived(timeline?.analysis?.motion);
+	let analysis = $derived(timeline?.analysis);
+	let samples = $derived(analysis?.samples ?? []);
+	let additions = $derived(analysis?.added_frames ?? []);
+	let sample = $derived(samples.find((item) => item.frame === selected));
+	let addition = $derived(additions.find((item) => item.frame === selected));
+	let added = $derived(position?.added_boxes ?? addition?.boxes ?? []);
+	let detections = $derived(position?.sampled ? position.boxes : sample?.boxes ?? position?.boxes ?? []);
+	let boxes = $derived([...detections, ...added]);
+	let detectionCount = $derived(position?.sampled ? position.count ?? detections.length : sample?.count);
+	let peakScore = $derived(sample?.peak_score ?? position?.peak_score);
+	let chosen = $derived.by(() => {
+		const frames = new Map<number, TimelineFrame>();
+		if (build.tracks.length) {
+			for (const track of build.tracks) {
+				for (const crop of track.candidates) {
+					if (track.selected.includes(crop.id)) frames.set(crop.frame, crop);
+				}
+			}
+		} else {
+			for (const crop of analysis?.chosen ?? []) frames.set(crop.frame, crop);
+		}
+		return [...frames.values()];
+	});
+	let chosenFrame = $derived(chosen.find((crop) => crop.frame === selected));
+	let excluded = $derived(position?.excluded ?? sample?.excluded);
+	let motion = $derived(analysis?.motion);
 	let hasMotion = $derived(Boolean(motion?.points.length));
-	let intervals = $derived(timeline?.analysis?.intervals ?? build.intervals ?? []);
-	let frameTime = $derived(manifest?.frames[selected]?.time ?? position?.time ??
-		motion?.points.find((point) => point.frame === selected)?.time);
+	let intervals = $derived(analysis?.intervals ?? build.intervals ?? []);
+	let frameTime = $derived(manifest?.frames[selected]?.time ?? position?.time ?? sample?.time ??
+		chosenFrame?.time ?? addition?.time ?? motion?.points.find((point) => point.frame === selected)?.time);
 
 	$effect(() => {
 		if (!hasMotion || !count) return;
@@ -151,9 +177,23 @@
 					<Button size="sm" variant="outline" disabled={selected === 0} onclick={() => seek(selected - 1)}>Previous frame</Button>
 					<Button size="sm" variant="outline" disabled={selected >= count - 1} onclick={() => seek(selected + 1)}>Next frame</Button>
 					{#if frameTime !== undefined}<span class="fish-quiet tabular-nums">{videoTimestamp(frameTime)}</span>{/if}
-					{#if position}<span class="fish-quiet">{position.sampled ? boxes.length + ' boxes' : 'Frame not sampled'}</span>{/if}
+					{#if detectionCount !== undefined}
+						<span class="fish-quiet">{detectionCount === 0 ? 'Sampled · no detections' : `${detectionCount} ${detectionCount === 1 ? 'box' : 'boxes'}`}</span>
+					{:else if position}<span class="fish-quiet">Frame not sampled</span>{/if}
+					{#if peakScore != null}<span class="fish-quiet">Peak score {percent.format(peakScore)}</span>{/if}
+					{#if added.length}<span class="fish-quiet">{added.length} added with SAM</span>{/if}
 				</div>
+				{#if chosenFrame || excluded}
+					<p class="fish-quiet">
+						{#if chosenFrame}Chosen for species identification.{/if}
+						{#if excluded}Excluded from the dataset.{/if}
+					</p>
+				{/if}
 				{#if exactError && !timelineError}<p class="fish-quiet" role="status">Frame annotations unavailable. {exactError}</p>{/if}
+				{#if samples.length || chosen.length || additions.length}
+					<FishEvidenceBrowser {samples} {chosen} {additions} videoId={video.id} {selected} {seek}
+						sampledTotal={analysis?.sampled_frames ?? samples.length} />
+				{/if}
 			</div>
 		{/if}
 		<div class="grid min-w-0 content-start gap-4">

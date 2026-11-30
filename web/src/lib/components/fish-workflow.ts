@@ -26,6 +26,14 @@ type FrameBox = {
 	detector_label?: string;
 };
 
+export type TimelineFrame = { frame: number; time: number };
+export type DetectorSample = TimelineFrame & {
+	count: number;
+	peak_score: number | null;
+	boxes: FrameBox[];
+	excluded?: boolean;
+};
+
 export type Timeline = {
 	availability: 'recorded' | 'legacy' | 'pending';
 	analysis: {
@@ -35,6 +43,9 @@ export type Timeline = {
 		sampled_frames: number;
 		track_count: number;
 		detection_count: number;
+		samples: DetectorSample[];
+		chosen: TimelineFrame[];
+		added_frames?: (TimelineFrame & { boxes: FrameBox[] })[];
 	} | null;
 };
 
@@ -47,7 +58,7 @@ export type MotionSignal = {
 	quiet_end: number | null;
 };
 
-export type ExactFrame = { time: number; sampled: boolean; boxes: FrameBox[]; added_boxes: FrameBox[] };
+export type ExactFrame = DetectorSample & { sampled: boolean; added_boxes: FrameBox[] };
 
 type Crop = { id: string; frame: number; time: number; url: string; partial: boolean; prediction?: string | null };
 export type TrackFrame = {
