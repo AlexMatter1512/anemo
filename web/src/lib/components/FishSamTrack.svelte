@@ -3,8 +3,9 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Progress } from '#lib/components/ui/progress/index.js';
+	import FishMotionChart from './FishMotionChart.svelte';
 	import FishRangeFields from './FishRangeFields.svelte';
-	import { fishError, fishPath, frameBounds, type FishBuildDetail, type FishRange } from './fish-workflow.js';
+	import { fishError, fishPath, frameBounds, type FishBuildDetail, type FishRange, type Timeline } from './fish-workflow.js';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	type Prompt = { frame: number; x: number; y: number; positive: boolean };
@@ -32,6 +33,8 @@
 	let species = $state('');
 	let manifest = $state.raw<Manifest | null>(null);
 	let manifestError = $state(false);
+	let analysis = $state.raw<Timeline['analysis']>(null);
+	let motionError = $state('');
 	let preview = $state<HTMLVideoElement>();
 	let playing = $state(false);
 	let previewUnavailable = $state(false);
@@ -45,6 +48,12 @@
 	let bounds = $derived(frameBounds(range, intervals, frameCount));
 	let frame = $derived(bounds ? Math.min(bounds.last, Math.max(bounds.first, selected)) : 0);
 	let timestamp = $derived(manifest?.frames[frame]?.time);
+	let timeBounds = $derived.by(() => {
+		if (range.scope === 'full' || !bounds || !manifest) return;
+		const first = manifest.frames[bounds.first];
+		const last = manifest.frames[bounds.last];
+		if (first && last) return { start: first.time, end: last.time + last.duration };
+	});
 	let points = $derived(prompts.filter((point) => bounds && point.frame >= bounds.first && point.frame <= bounds.last));
 	let framePoints = $derived(points.filter((point) => point.frame === frame));
 	let anchors = $derived([...new Set(points.filter((point) => point.positive).map((point) => point.frame))].sort((a, b) => a - b));
@@ -65,6 +74,22 @@
 			})
 			.catch(() => {
 				if (!controller.signal.aborted) manifestError = true;
+			});
+		return () => controller.abort();
+	});
+
+	$effect(() => {
+		if (build.workflow === 'guided' && build.motion_state !== 'completed') return;
+		const path = fishPath(build.id) + '/timeline';
+		const controller = new AbortController();
+		void api<Timeline>(path, 'GET', undefined, controller.signal)
+			.then((value) => {
+				if (controller.signal.aborted) return;
+				analysis = value.analysis;
+				motionError = '';
+			})
+			.catch((reason) => {
+				if (!controller.signal.aborted) motionError = fishError(reason);
 			});
 		return () => controller.abort();
 	});
@@ -138,6 +163,10 @@
 			failedFrame = -1;
 		}
 		selected = next;
+	}
+
+	function seekTime(time: number) {
+		if (manifest) seek(framePositionAtTime(manifest.frames, time));
 	}
 
 	function changeRange(next: FishRange) {
@@ -281,7 +310,15 @@
 	</fieldset>
 	{#if bounds}
 		<div class="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-			<div class="grid content-start gap-2">
+			<div class="grid min-w-0 content-start gap-2">
+				{#if analysis?.motion?.points.length && timestamp !== undefined}
+					<FishMotionChart motion={analysis.motion} intervals={analysis.intervals} count={frameCount}
+						selected={frame} frameTime={timestamp} duration={analysis.duration} {seek} {seekTime}
+						compact frameBounds={bounds} {timeBounds} />
+				{/if}
+				{#if motionError}
+					<p class="fish-quiet" role="status">Could not load the motion plot. {motionError}</p>
+				{/if}
 				<div class="relative" style:aspect-ratio={manifest ? `${manifest.width} / ${manifest.height}` : undefined}>
 					{#if manifest}
 						<video bind:this={preview} src={source + '/preview'} preload="metadata" muted playsinline aria-hidden="true"
