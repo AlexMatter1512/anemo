@@ -3,17 +3,25 @@ import asyncio
 import logging
 import os
 import socket
+from datetime import timedelta
 
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from control.workflows import ControlWorkerReady
+from compute_activity import compute
+from control.activities import fail, publish
+from control.workflows import ControlWorkerReady, ProbeVideo, StudioJob
 from cpu.activities import cpu_worker_ready, probe_video
+from shared import store
 from task_logging import TaskLoggingInterceptor, configure_logging
 
 ROLE_TASKS = {
-    "control": {"workflows": [ControlWorkerReady]},
-    "cpu": {"activities": [cpu_worker_ready, probe_video]},
+    "control": {
+        "workflows": [ControlWorkerReady, ProbeVideo, StudioJob],
+        "activities": [publish, fail],
+    },
+    "cpu": {"activities": [cpu_worker_ready, probe_video, compute], "max_concurrent_activities": 2},
+    "ml": {"activities": [compute], "max_concurrent_activities": 1},
 }
 
 
@@ -22,11 +30,15 @@ async def run(role: str) -> None:
     namespace = os.getenv("TEMPORAL_NAMESPACE", "default")
     task_queue = f"studio-{role}"
     identity = f"anemo-{role}@{socket.gethostname()}:{os.getpid()}"
+    if role == "control":
+        store.init()
     client = await Client.connect(address, namespace=namespace, identity=identity)
     worker = Worker(
         client,
         task_queue=task_queue,
         interceptors=[TaskLoggingInterceptor()],
+        default_heartbeat_throttle_interval=timedelta(seconds=2),
+        max_heartbeat_throttle_interval=timedelta(seconds=3),
         **ROLE_TASKS[role],
     )
 

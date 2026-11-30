@@ -1,0 +1,239 @@
+"""Project metadata and immutable artifact references for the local control plane."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[2] / ".studio"
+
+
+def uid():
+    return uuid4().hex
+
+
+def now():
+    return datetime.now(UTC).isoformat()
+
+
+def root():
+    return Path(os.environ.get("STUDIO_HOME") or DEFAULT_STUDIO_HOME).resolve()
+
+
+def artifact(key: str) -> Path:
+    relative = Path(key)
+    if relative.is_absolute():
+        raise ValueError("Invalid artifact key")
+    base = Path(os.environ.get("STUDIO_ARTIFACT_ROOT") or root()).resolve()
+    try:
+        path = (base / relative).resolve()
+    except (RuntimeError, ValueError) as exc:
+        raise ValueError("Invalid artifact key") from exc
+    if path == base or not path.is_relative_to(base):
+        raise ValueError("Invalid artifact key")
+    return path
+
+
+def read_json(key):
+    return json.loads(artifact(key).read_text())
+
+
+def write_json(key, value):
+    path = artifact(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{uid()}.tmp")
+    temp.write_text(json.dumps(value, separators=(",", ":"), allow_nan=False))
+    temp.replace(path)
+
+
+@contextmanager
+def database(*, write=False):
+    conn = sqlite3.connect(root() / "projects.sqlite3", timeout=20, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init():
+    root().mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(root() / "projects.sqlite3") as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS classes(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT COLLATE NOCASE,
+            UNIQUE(project_id,name));
+        CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT,
+            source_key TEXT, source_hash TEXT, media_key TEXT, status TEXT, width INTEGER, height INTEGER,
+            frame_count INTEGER, duration REAL, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS annotations(video_id TEXT PRIMARY KEY REFERENCES videos, revision INTEGER, document TEXT,
+            masks_key TEXT, tracked_revision INTEGER, active_track TEXT);
+        CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
+            name TEXT, snapshot TEXT, frame_count INTEGER, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
+            model_id TEXT, kind TEXT, status TEXT, params TEXT, generation INTEGER DEFAULT 1, dispatched INTEGER DEFAULT 0,
+            result_key TEXT, error TEXT, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS models(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT, checkpoint TEXT,
+            classes TEXT, parent_model_id TEXT, dataset_ids TEXT, metrics TEXT, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS cancellations(workflow_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS fish_builds(
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects, video_id TEXT NOT NULL REFERENCES videos,
+            name TEXT NOT NULL, settings TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+            job_id TEXT REFERENCES jobs, tracks_key TEXT, species_key TEXT, selections TEXT NOT NULL DEFAULT '{}',
+            crop_sources TEXT NOT NULL DEFAULT '{}',
+            decisions TEXT NOT NULL DEFAULT '{}', dataset_id TEXT REFERENCES datasets, message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS fish_builds_by_project ON fish_builds(project_id,created_at);
+        CREATE TABLE IF NOT EXISTS fish_track_identifications(
+            build_id TEXT NOT NULL REFERENCES fish_builds, track_id TEXT NOT NULL,
+            job_id TEXT NOT NULL REFERENCES jobs, evidence TEXT NOT NULL,
+            PRIMARY KEY(build_id,track_id));
+        CREATE INDEX IF NOT EXISTS pending_jobs ON jobs(dispatched,status);
+        """)
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        self.status, self.message = status, message
+        super().__init__(message)
+
+
+def one(db, table, row_id):
+    if table not in {"projects", "videos", "datasets", "jobs", "models", "fish_builds"}:
+        raise ValueError(table)
+    row = db.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone()
+    if row is None:
+        raise Problem(404, f"{table.capitalize()} entry does not exist")
+    return dict(row)
+
+
+def rows(db, query, args=()):
+    return [dict(row) for row in db.execute(query, args)]
+
+
+def add_job(db, project, kind, params, video=None, model=None):
+    job_id = uid()
+    db.execute(
+        """INSERT INTO jobs(id,project_id,video_id,model_id,kind,status,params,created_at)
+        VALUES (?,?,?,?,?,'queued',?,?)""",
+        (job_id, project, video, model, kind, json.dumps(params), now()),
+    )
+    return one(db, "jobs", job_id)
+
+
+def job_view(row):
+    result = {
+        k: row[k]
+        for k in ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
+    }
+    if row["kind"] in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
+        params = json.loads(row["params"])
+        result["build_id"] = params["build_id"]
+        if row["kind"] == "fish_identify_track":
+            result["track_id"] = params["track_id"]
+    status = row["status"]
+    result.update(
+        progress=1 if status == "completed" else 0,
+        message={
+            "queued": "Waiting for a worker",
+            "running": "Processing",
+            "completed": "Completed",
+            "failed": "Failed",
+            "cancelled": "Cancelled",
+        }[status],
+    )
+    if status in ("queued", "running"):
+        key = f"jobs/{row['id']}/{row['generation']}/progress.json"
+        try:
+            p = read_json(key)
+            result.update(
+                progress=p["progress"], message=p["message"], status=p["status"], step=p.get("step")
+            )
+        except FileNotFoundError:
+            pass
+    return result
+
+
+def workflow_id(job):
+    return f"studio-{job['id']}-{job['generation']}"
+
+
+COCO = (
+    "person|bicycle|car|motorcycle|airplane|bus|train|truck|boat|traffic light|fire hydrant|stop sign|parking meter|"
+    "bench|bird|cat|dog|horse|sheep|cow|elephant|bear|zebra|giraffe|backpack|umbrella|handbag|tie|suitcase|"
+    "frisbee|skis|snowboard|sports ball|kite|baseball bat|baseball glove|skateboard|surfboard|tennis racket|"
+    "bottle|wine glass|cup|fork|knife|spoon|bowl|banana|apple|sandwich|orange|broccoli|carrot|hot dog|pizza|"
+    "donut|cake|chair|couch|potted plant|bed|dining table|toilet|tv|laptop|mouse|remote|keyboard|cell phone|"
+    "microwave|oven|toaster|sink|refrigerator|book|clock|vase|scissors|teddy bear|hair drier|toothbrush"
+).split("|")
+MEGAFISH_ID = "fathomnet-megafish-yolov5s-640"
+MEGAFISH_NAME = "FathomNet MegaFishDetector (YOLOv5s)"
+BUILTINS = [
+    {
+        "id": f"yolo26{s}",
+        "name": f"YOLO26 {name}",
+        "classes": COCO,
+        "parent_model_id": None,
+        "origin": "builtin",
+        "group": "base",
+        "format": "pt",
+        "dataset_ids": [],
+        "metrics": {},
+    }
+    for s, name in [("n", "Nano"), ("s", "Small")]
+] + [{
+    "id": MEGAFISH_ID, "name": MEGAFISH_NAME, "classes": ["fish"],
+    "origin": "builtin", "group": "detection", "format": "onnx",
+    "parent_model_id": None, "dataset_ids": [], "metrics": {},
+}]
+
+
+BUILTIN_IDS = frozenset(model["id"] for model in BUILTINS)
+
+
+def detector_record(db, project, model):
+    if model in BUILTIN_IDS:
+        entry = next(m for m in BUILTINS if m["id"] == model)
+        # MegaFish uses its pinned ONNX asset cache, outside the .pt artifact registry.
+        return {**entry, "checkpoint": None if model == MEGAFISH_ID else f"models/{model}.pt"}
+    row = one(db, "models", model)
+    if row["project_id"] != project:
+        raise Problem(404, "Model is outside this project")
+    return row
+
+
+def checkpoint(db, project, model):
+    key = detector_record(db, project, model)["checkpoint"]
+    if not key or not key.lower().endswith(".pt"):
+        raise Problem(422, "Fine-tuning requires a YOLO .pt checkpoint.")
+    return key
+
+
+def analysis_checkpoints(db, project, model, scope):
+    """Freeze the selected weights and, in all-class mode, their full ancestry."""
+    resolved = []
+    visited = set()
+    while True:
+        if model in visited:
+            raise Problem(409, "This model has a cycle in its training history")
+        visited.add(model)
+        if model == MEGAFISH_ID and resolved:
+            raise Problem(409, "An ONNX detector cannot be a fine-tuning parent.")
+        entry = detector_record(db, project, model)
+        resolved.append(entry["checkpoint"])
+        if scope == "dataset" or model in BUILTIN_IDS:
+            return resolved
+        if entry["parent_model_id"] is None and entry["checkpoint"].startswith("models/imports/"):
+            return resolved
+        model = entry["parent_model_id"]
+        if not model:
+            raise Problem(409, "The parent checkpoint is missing from this model’s training history")

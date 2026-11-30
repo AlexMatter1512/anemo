@@ -1,16 +1,15 @@
 import asyncio
 import json
-import math
-import os
 from contextlib import suppress
 from pathlib import Path
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[2] / ".studio"
-# Use the reference stack's self-contained video formats.
-VIDEO_FORMATS = "mov,matroska,webm,avi,asf,flv,mpeg,mpegts,ogg,m4v,h264,hevc"
+from shared import VideoProbeResult
+from shared.store import artifact
+
+from .media import VIDEO_INPUT, duration_seconds
 
 
 @activity.defn
@@ -20,38 +19,24 @@ async def cpu_worker_ready() -> str:
 
 
 def _video_source(source_key: str) -> Path:
-    root = Path(
-        os.getenv("STUDIO_ARTIFACT_ROOT") or os.getenv("STUDIO_HOME") or DEFAULT_STUDIO_HOME
-    ).resolve()
-    key = Path(source_key)
-    source = (root / key).resolve()
-    if key.is_absolute() or source == root or not source.is_relative_to(root):
-        raise ApplicationError("Invalid video artifact key.", non_retryable=True)
+    try:
+        source = artifact(source_key)
+    except ValueError:
+        raise ApplicationError("Invalid video artifact key.", non_retryable=True) from None
     if not source.is_file():
         raise ApplicationError("Video artifact was not found.", non_retryable=True)
     return source
 
 
-def _duration_seconds(value: str | None) -> float | None:
-    if value is None:
-        return None
-    try:
-        seconds = float(value)
-    except ValueError:
-        return None
-    return seconds if math.isfinite(seconds) and seconds > 0 else None
-
-
 @activity.defn
-async def probe_video(source_key: str) -> dict[str, int | float | None]:
+async def probe_video(source_key: str) -> VideoProbeResult:
     """Read the dimensions and duration in seconds of a stored video."""
     source = _video_source(source_key)
     try:
         process = await asyncio.create_subprocess_exec(
             "ffprobe",
             "-v", "error",
-            "-protocol_whitelist", "file,pipe",
-            "-format_whitelist", VIDEO_FORMATS,
+            *VIDEO_INPUT,
             "-select_streams", "V:0",
             "-show_entries", "stream=width,height,duration:format=duration",
             "-of", "json",
@@ -86,7 +71,7 @@ async def probe_video(source_key: str) -> dict[str, int | float | None]:
     height = video.get("height", 0)
     if width <= 0 or height <= 0:
         raise ApplicationError("The video does not report valid dimensions.", non_retryable=True)
-    duration = _duration_seconds(video.get("duration")) or _duration_seconds(
+    duration = duration_seconds(video.get("duration")) or duration_seconds(
         metadata.get("format", {}).get("duration")
     )
     return {"width": width, "height": height, "duration": duration}

@@ -1,0 +1,123 @@
+"""Publish worker outputs for the active SQLite job generation."""
+
+import json
+
+from temporalio import activity
+
+from shared import store as s
+
+from . import fish_builder, fish_identification, fish_steps
+
+
+def _active_job(db, spec):
+    row = db.execute(
+        """SELECT * FROM jobs WHERE id=? AND generation=?
+           AND status IN ('queued','running')""",
+        (spec["id"], spec["generation"]),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _cancel_superseded(db, job, reason):
+    db.execute("UPDATE jobs SET status='cancelled',error=? WHERE id=?", (reason, job["id"]))
+    activity.logger.info(
+        "Skipped superseded job result job_id=%s generation=%s kind=%s",
+        job["id"], job["generation"], job["kind"],
+    )
+
+
+@activity.defn
+async def publish(spec: dict) -> None:
+    with s.database(write=True) as db:
+        job = _active_job(db, spec)
+        if job is None:
+            activity.logger.info(
+                "Skipped result for inactive job job_id=%s generation=%s", spec["id"], spec["generation"],
+            )
+            return
+
+        key = spec["output"]["key"]
+        summary = s.read_json(f"{key}/summary.json")
+        params = spec["params"]
+        kind = job["kind"]
+        if kind == "import":
+            db.execute(
+                """UPDATE videos SET media_key=?,status='ready',width=?,height=?,frame_count=?,duration=?
+                   WHERE id=?""",
+                (
+                    key, summary["width"], summary["height"], summary["frame_count"],
+                    summary["duration"], job["video_id"],
+                ),
+            )
+        elif kind in fish_builder.JOB_STAGES:
+            build = s.one(db, "fish_builds", params["build_id"])
+            if build["job_id"] != job["id"] or build["status"] != fish_builder.JOB_STAGES[kind]:
+                _cancel_superseded(db, job, "Superseded fish build stage")
+                return
+            if kind == "fish_detect":
+                fish_builder.after_detection(db, build, key)
+            elif kind == "fish_identify":
+                fish_builder.after_identification(db, build, key)
+            elif kind == "fish_motion":
+                fish_steps.after_motion(db, build, key)
+            else:
+                fish_steps.after_search(db, build, params, key)
+        elif kind == "track":
+            annotation = db.execute(
+                "SELECT * FROM annotations WHERE video_id=?", (job["video_id"],),
+            ).fetchone()
+            if annotation["revision"] != params["revision"] or annotation["active_track"] != job["id"]:
+                _cancel_superseded(db, job, "Superseded by newer annotations")
+                return
+            # A preview of an already propagated revision must preserve the complete mask set.
+            if params["mode"] == "propagate" or annotation["tracked_revision"] != annotation["revision"]:
+                db.execute(
+                    "UPDATE annotations SET masks_key=?,tracked_revision=? WHERE video_id=?",
+                    (
+                        f"{key}/masks.json",
+                        params["revision"] if params["mode"] == "propagate" else None,
+                        job["video_id"],
+                    ),
+                )
+        elif kind == "fish_identify_track" and not fish_identification.current_job(db, job):
+            _cancel_superseded(db, job, "Track evidence superseded")
+            return
+        elif kind == "train":
+            db.execute(
+                "INSERT INTO models VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    job["id"], job["project_id"], params["name"], f"{key}/best.pt",
+                    json.dumps(summary["names"]), job["model_id"], json.dumps(params["dataset_ids"]),
+                    json.dumps(summary["metrics"]), s.now(),
+                ),
+            )
+        db.execute(
+            "UPDATE jobs SET status='completed',result_key=?,error=NULL,dispatched=1 WHERE id=?",
+            (key, job["id"]),
+        )
+
+    activity.logger.info(
+        "Published job result job_id=%s generation=%s kind=%s", job["id"], job["generation"], kind,
+    )
+
+
+@activity.defn
+async def fail(spec: dict) -> None:
+    with s.database(write=True) as db:
+        job = _active_job(db, spec)
+        if job is None:
+            activity.logger.info(
+                "Skipped failure for inactive job job_id=%s generation=%s", spec["id"], spec["generation"],
+            )
+            return
+
+        db.execute("UPDATE jobs SET status='failed',error=? WHERE id=?", (spec["error"], job["id"]))
+        kind = job["kind"]
+        if kind == "import":
+            db.execute("UPDATE videos SET status='failed' WHERE id=?", (job["video_id"],))
+        elif kind in fish_builder.JOB_STAGES:
+            fish_builder.job_status(db, job, "failed", spec["error"])
+
+    activity.logger.warning(
+        "Recorded job failure job_id=%s generation=%s kind=%s", job["id"], job["generation"], kind,
+    )
