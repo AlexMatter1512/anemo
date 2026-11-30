@@ -11,6 +11,8 @@ export type MotionInterval = {
 	peak_frame: number | null;
 	peak_time: number | null;
 	score: number;
+	selected?: boolean;
+	partial?: boolean;
 };
 
 export type FishRange =
@@ -27,14 +29,25 @@ type FrameBox = {
 export type Timeline = {
 	availability: 'recorded' | 'legacy' | 'pending';
 	analysis: {
-		motion: { points: { frame: number; time: number; raw: number; smoothed: number | null }[] } | null;
+		duration: number;
+		intervals: MotionInterval[];
+		motion: MotionSignal | null;
 		sampled_frames: number;
 		track_count: number;
 		detection_count: number;
 	} | null;
 };
 
-export type ExactFrame = { sampled: boolean; boxes: FrameBox[]; added_boxes: FrameBox[] };
+export type MotionSignal = {
+	points: { frame: number; time: number; raw: number; smoothed: number | null }[];
+	baseline: number | null;
+	start_threshold: number | null;
+	end_threshold: number | null;
+	quiet_start: number | null;
+	quiet_end: number | null;
+};
+
+export type ExactFrame = { time: number; sampled: boolean; boxes: FrameBox[]; added_boxes: FrameBox[] };
 
 type Crop = { id: string; frame: number; time: number; url: string; partial: boolean; prediction?: string | null };
 export type TrackFrame = {

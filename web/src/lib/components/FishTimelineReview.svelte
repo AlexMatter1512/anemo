@@ -1,31 +1,46 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { api, clock, media, type Video } from '#lib/domain.js';
+	import { api, media, type Manifest, type Video } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { fishError, fishPath, type ExactFrame, type FishBuildDetail, type Timeline } from './fish-workflow.js';
+	import FishMotionChart from './FishMotionChart.svelte';
+	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	let { build, video }: { build: FishBuildDetail; video: Video } = $props();
 	let timeline = $state.raw<Timeline | null>(null);
 	let exact = $state.raw<{ frame: number; result: ExactFrame } | null>(null);
+	let manifest = $state.raw<Manifest | null>(null);
 	let timelineError = $state('');
 	let exactError = $state('');
+	let manifestError = $state(false);
 	let imageFailedAt = $state(-1);
 	let selected = $state(0);
 	let inspector = $state<HTMLDivElement>();
 	let count = $derived(video.frame_count ?? 0);
 	let position = $derived(exact?.frame === selected ? exact.result : null);
 	let boxes = $derived(position ? [...position.boxes, ...position.added_boxes] : []);
-	let bars = $derived.by(() => {
-		const source = timeline?.analysis?.motion?.points ?? [];
-		const bucketSize = Math.max(1, Math.ceil(source.length / 72));
-		const buckets: { magnitude: number; frame: number }[] = [];
-		for (let cursor = 0; cursor < source.length; cursor += bucketSize) {
-			const window = source.slice(cursor, cursor + bucketSize);
-			const peak = window.reduce((max, point) => (point.smoothed ?? point.raw) > (max.smoothed ?? max.raw) ? point : max);
-			buckets.push({ magnitude: peak.smoothed ?? peak.raw, frame: peak.frame });
-		}
-		const peak = Math.max(Number.EPSILON, ...buckets.map((item) => item.magnitude));
-		return buckets.map((item) => ({ ...item, height: Math.max(3, item.magnitude / peak * 100) }));
+	let motion = $derived(timeline?.analysis?.motion);
+	let hasMotion = $derived(Boolean(motion?.points.length));
+	let intervals = $derived(timeline?.analysis?.intervals ?? build.intervals ?? []);
+	let frameTime = $derived(manifest?.frames[selected]?.time ?? position?.time ??
+		motion?.points.find((point) => point.frame === selected)?.time);
+
+	$effect(() => {
+		if (!hasMotion || !count) return;
+		const path = '/videos/' + encodeURIComponent(video.id) + '/manifest';
+		const controller = new AbortController();
+		manifest = null;
+		manifestError = false;
+		void api<Manifest>(path, 'GET', undefined, controller.signal)
+			.then((value) => {
+				if (controller.signal.aborted) return;
+				if (value.frames.length) manifest = value;
+				else manifestError = true;
+			})
+			.catch(() => {
+				if (!controller.signal.aborted) manifestError = true;
+			});
+		return () => controller.abort();
 	});
 
 	$effect(() => {
@@ -66,6 +81,18 @@
 
 	function seek(value: number) {
 		if (Number.isFinite(value)) selected = Math.min(Math.max(0, Math.round(value)), Math.max(0, count - 1));
+	}
+
+	function seekTime(time: number) {
+		if (manifest?.frames.length) {
+			seek(manifest.frames[framePositionAtTime(manifest.frames, time)].index);
+			return;
+		}
+		const points = motion?.points;
+		if (!points?.length) return;
+		const previous = framePositionAtTime(points, time);
+		const next = points[previous + 1];
+		seek(next && next.time - time < time - points[previous].time ? next.frame : points[previous].frame);
 	}
 
 	export async function revealFrame(frame: number) {
@@ -123,32 +150,35 @@
 				<div class="flex flex-wrap items-center gap-2">
 					<Button size="sm" variant="outline" disabled={selected === 0} onclick={() => seek(selected - 1)}>Previous frame</Button>
 					<Button size="sm" variant="outline" disabled={selected >= count - 1} onclick={() => seek(selected + 1)}>Next frame</Button>
+					{#if frameTime !== undefined}<span class="fish-quiet tabular-nums">{videoTimestamp(frameTime)}</span>{/if}
 					{#if position}<span class="fish-quiet">{position.sampled ? boxes.length + ' boxes' : 'Frame not sampled'}</span>{/if}
 				</div>
 				{#if exactError && !timelineError}<p class="fish-quiet" role="status">Frame annotations unavailable. {exactError}</p>{/if}
 			</div>
 		{/if}
-		<div class="grid content-start gap-3">
-			{#if bars.length}
-				<div>
-					<h3 class="mb-2 text-sm font-medium">Motion signal</h3>
-					<div class="flex h-20 items-end gap-px overflow-hidden rounded-md border bg-muted px-1" role="img" aria-label="Motion intensity over the video">
-						{#each bars as bar (bar.frame)}
-							<span class="flex-1 bg-chart-2" style:height={bar.height + '%'}></span>
-						{/each}
-					</div>
-				</div>
+		<div class="grid min-w-0 content-start gap-4">
+			{#if motion?.points.length && count}
+				<FishMotionChart {motion} {intervals} {count} {selected} {frameTime} {seek} {seekTime}
+					duration={timeline?.analysis?.duration ?? video.duration ?? 0} />
+				{#if manifestError}
+					<p class="fish-quiet" role="status">Video timestamps are unavailable. The plot seeks to recorded motion samples.</p>
+				{/if}
 			{/if}
-			{#if build.intervals?.length}
+			{#if intervals.length}
 				<div>
 					<h3 class="mb-2 text-sm font-medium">Ranked motion intervals</h3>
 					<ul class="grid gap-2">
-						{#each build.intervals as interval (interval.rank)}
+						{#each intervals as interval (interval.rank)}
 							<li>
 								<Button class="h-auto w-full justify-between whitespace-normal p-2 text-left" size="sm" variant="outline"
 									onclick={() => seek(interval.peak_frame ?? interval.start_frame)}>
-									<span>#{interval.rank} · {clock(interval.start)}–{clock(interval.end)}</span>
-									<span class="fish-quiet">Frames {interval.start_frame + 1}–{interval.stop_frame}</span>
+									<span>#{interval.rank} · {videoTimestamp(interval.start)}–{videoTimestamp(interval.end)}</span>
+									<span class="text-right text-xs text-muted-foreground">
+										<span class="block">Frames {interval.start_frame + 1}–{interval.stop_frame}</span>
+										{#if interval.selected}<span>Searched</span>
+										{:else if interval.partial}<span>Partially searched</span>
+										{:else if interval.selected === false}<span>Outside search</span>{/if}
+									</span>
 								</Button>
 							</li>
 						{/each}
