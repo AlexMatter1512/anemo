@@ -118,7 +118,7 @@
 		return inFlight;
 	}
 
-	async function refreshAfterUpload() {
+	async function refreshAfterVideoChange() {
 		await inFlight;
 		await refresh();
 	}
@@ -221,9 +221,9 @@
 				</div>
 			{/if}
 			{#if route.view === 'videos'}
-				<VideoLibrary projectId={project.id} projectName={project.name} {href} onUploaded={refreshAfterUpload} />
+				<VideoLibrary projectId={project.id} projectName={project.name} {projects} {href} onVideosChanged={refreshAfterVideoChange} />
 			{:else if route.view === 'overview'}
-				<VideoLibrary projectId={project.id} projectName={project.name} {href} onUploaded={refreshAfterUpload}>
+				<VideoLibrary projectId={project.id} projectName={project.name} {projects} {href} onVideosChanged={refreshAfterVideoChange}>
 					{#snippet overview()}
 						<div class="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
 							{#each [

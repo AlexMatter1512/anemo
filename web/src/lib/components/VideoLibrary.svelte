@@ -1,23 +1,26 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import FileVideo from '@lucide/svelte/icons/file-video';
+	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import Upload from '@lucide/svelte/icons/upload';
+	import AddProjectVideo from './AddProjectVideo.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { media, type Route, type Video } from '#lib/domain.js';
+	import { media, type Project, type Route, type Video } from '#lib/domain.js';
 
 	type Props = {
 		projectId: string;
 		projectName: string;
+		projects: Project[];
 		href: (route: Partial<Route>) => string;
 		overview?: Snippet;
-		onUploaded: () => Promise<void>;
+		onVideosChanged: () => Promise<void>;
 	};
 
-	let { projectId, projectName, href, overview, onUploaded }: Props = $props();
+	let { projectId, projectName, projects, href, overview, onVideosChanged }: Props = $props();
 	const endpoint = $derived(`/api/projects/${encodeURIComponent(projectId)}/videos`);
 	const addedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 	const statusName = { processing: 'Processing', ready: 'Ready', failed: 'Failed', unknown: 'Unknown' };
@@ -34,6 +37,8 @@
 	let loadError = $state('');
 	let uploadError = $state('');
 	let uploadingName = $state<string | null>(null);
+	let addProjectVideoOpen = $state(false);
+	let addedNotice = $state('');
 	let dragging = $state(false);
 	let fileInput: HTMLInputElement;
 	let refreshRequest: AbortController | undefined;
@@ -99,6 +104,7 @@
 		}
 
 		uploadError = '';
+		addedNotice = '';
 		uploadingName = file.name;
 		const body = new FormData();
 		body.append('file', file);
@@ -111,17 +117,28 @@
 				void refreshVideos();
 				return;
 			}
-			const uploaded: Video = await response.json();
-			videos = [uploaded, ...(videos ?? []).filter((video) => video.id !== uploaded.id)];
-			query = '';
-			void refreshVideos();
-			void onUploaded();
+			updateLibrary(await response.json() as Video);
 		} catch {
 			uploadError = 'Couldn’t confirm the upload. Check the library before trying again.';
 			void refreshVideos();
 		} finally {
 			uploadingName = null;
 		}
+	}
+
+	function updateLibrary(video: Video) {
+		if (disposed) return;
+		if (!videos?.some((item) => item.id === video.id)) videos = [video, ...(videos ?? [])];
+		query = '';
+		void refreshVideos();
+		void onVideosChanged();
+	}
+
+	function addedProjectVideo(video: Video) {
+		addProjectVideoOpen = false;
+		uploadError = '';
+		addedNotice = `${displayName(video)} is in this project’s video library.`;
+		updateLibrary(video);
 	}
 
 	function chooseFile(input: HTMLInputElement) {
@@ -191,12 +208,12 @@
 	ondragleave={dragLeave}
 	ondrop={drop}
 >
-	<div class="relative z-10 max-w-xs">
+	<div class="relative z-10 max-w-lg">
 		<h2 id="import-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">
 			{dragging ? 'Drop your video' : 'Import a video'}
 		</h2>
-		<p class="mt-2 max-w-56 text-sm leading-relaxed sm:max-w-none">
-			Drop a video here or choose one to add to this project.
+		<p class="mt-2 text-sm leading-relaxed">
+			Drop a video here or add one from your projects.
 		</p>
 		<input
 			bind:this={fileInput}
@@ -205,16 +222,19 @@
 			onchange={(event) => chooseFile(event.currentTarget)}
 			hidden
 		/>
-		<Button
-			class="mt-5 px-4"
-			disabled={uploadingName !== null}
-			onclick={() => fileInput.click()}
-		>
-			<Upload aria-hidden="true" />
-			{uploadingName === null ? 'Upload video' : 'Uploading…'}
-		</Button>
+		<div class="mt-5 flex flex-wrap gap-2">
+			<Button disabled={uploadingName !== null} onclick={() => fileInput.click()}>
+				<Upload aria-hidden="true" />
+				{uploadingName === null ? 'Upload video' : 'Uploading…'}
+			</Button>
+			<Button variant="outline" aria-haspopup="dialog" disabled={uploadingName !== null}
+				onclick={() => (addProjectVideoOpen = true)}>
+				<FolderInput aria-hidden="true" /> Add video from another project
+			</Button>
+		</div>
 		<div role="status" class="text-sm wrap-break-word">
 			{#if uploadingName !== null}<p class="mt-3">Uploading {uploadingName}</p>{/if}
+			{#if addedNotice}<p class="mt-3">{addedNotice}</p>{/if}
 		</div>
 	</div>
 	<div class="hero-art" aria-hidden="true">
@@ -222,6 +242,10 @@
 		<span class="film film-front"><span></span></span>
 	</div>
 </section>
+
+{#if addProjectVideoOpen}
+	<AddProjectVideo {projectId} {projects} close={() => (addProjectVideoOpen = false)} onAdded={addedProjectVideo} />
+{/if}
 
 {#if uploadError}
 	<p role="alert" class="mb-4 rounded-lg border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive">
@@ -257,7 +281,7 @@
 	{:else if videos.length === 0}
 		<div class="border-t px-5 py-8 text-center">
 			<p class="text-sm font-medium">No videos yet</p>
-			<p class="mt-1 text-sm text-muted-foreground">Your uploaded clips will appear here.</p>
+			<p class="mt-1 text-sm text-muted-foreground">Upload a clip or add a video from another project.</p>
 		</div>
 	{:else if !visibleVideos.length}
 		<p class="border-t px-5 py-6 text-sm text-muted-foreground">No matching videos.</p>
