@@ -19,6 +19,11 @@
 	let previewUnavailable = $state(false);
 	let previewAfterPause = $state(false);
 	let holdPreviewFrame = $state(false);
+	let presentedPreviewFrame = $state<number>();
+	let scrubTarget = $state<number>();
+	let sliderPointer: number | undefined;
+	let scrubAnimation: number | undefined;
+	let requestedScrubFrame: number | undefined;
 	let playError = $state('');
 	let stillLayer = $state<HTMLDivElement>();
 	let displayedObjectUrl: string | undefined;
@@ -34,9 +39,13 @@
 	const width = $derived(manifest?.width || video.width || 16);
 	const height = $derived(manifest?.height || video.height || 9);
 	const frameUrl = $derived(urlAt(frame));
-	const needsStill = $derived(!playing && (manifest !== null || !previewAfterPause || previewUnavailable));
+	const scrubbing = $derived(scrubTarget !== undefined);
+	const sliderFrame = $derived(scrubTarget ?? frame);
+	const needsStill = $derived(!playing && !scrubbing && (manifest !== null || !previewAfterPause || previewUnavailable));
 	const showPreview = $derived(!previewUnavailable && (playing || holdPreviewFrame));
-	const showBoxes = $derived(showPreview ? Boolean(manifest) && playing : loadedFrame === frameUrl);
+	const showBoxes = $derived(showPreview
+		? manifest !== null && (playing || scrubbing) && presentedPreviewFrame === frame
+		: loadedFrame === frameUrl);
 
 	function urlAt(index: number) {
 		return `${mediaUrl}/frames/${manifest?.frames[index]?.index ?? index}`;
@@ -44,15 +53,13 @@
 
 	$effect(() => () => {
 		frameCache.clear();
+		if (scrubAnimation !== undefined) cancelAnimationFrame(scrubAnimation);
 		if (displayedObjectUrl) URL.revokeObjectURL(displayedObjectUrl);
 	});
 
 	$effect(() => {
 		const layer = stillLayer;
 		if (!layer) return;
-		const url = frameUrl;
-		const position = frame;
-		void frameRetry;
 		if (!needsStill) {
 			frameCache.cancel();
 			loadingFrame = false;
@@ -60,6 +67,9 @@
 			return;
 		}
 
+		const url = frameUrl;
+		const position = frame;
+		void frameRetry;
 		const alreadyDisplayed = untrack(() => loadedFrame === url);
 		if (alreadyDisplayed) {
 			holdPreviewFrame = false;
@@ -121,6 +131,12 @@
 	});
 
 	export function seek(index: number) {
+		scrubTarget = undefined;
+		requestedScrubFrame = undefined;
+		if (scrubAnimation !== undefined) {
+			cancelAnimationFrame(scrubAnimation);
+			scrubAnimation = undefined;
+		}
 		preview?.pause();
 		frame = Math.min(count - 1, Math.max(0, index));
 		playing = false;
@@ -128,17 +144,71 @@
 	}
 
 	function syncFrame(time: number) {
-		if (manifest?.frames.length) frame = framePositionAtTime(manifest.frames, time);
+		if (!manifest?.frames.length) return;
+		presentedPreviewFrame = framePositionAtTime(manifest.frames, time);
+		frame = presentedPreviewFrame;
+	}
+
+	function showScrubFrame(element: HTMLVideoElement, time: number) {
+		if (!scrubbing || element.seeking || element.readyState < element.HAVE_CURRENT_DATA) return;
+		syncFrame(time);
+		holdPreviewFrame = true;
+	}
+
+	function beginSliderDrag(event: PointerEvent) {
+		if (event.isPrimary && event.button === 0) sliderPointer = event.pointerId;
+	}
+
+	function changeSlider(index: number) {
+		const element = preview;
+		if (sliderPointer === undefined || !element || previewUnavailable || !manifest?.frames[index]
+			|| element.readyState < element.HAVE_METADATA) {
+			seek(index);
+			return;
+		}
+
+		if (!scrubbing) {
+			element.pause();
+			playing = false;
+			previewAfterPause = false;
+		}
+		scrubTarget = index;
+		requestScrubSeek();
+	}
+
+	function requestScrubSeek() {
+		const element = preview;
+		if (!element || element.seeking || scrubAnimation !== undefined || scrubTarget === undefined
+			|| requestedScrubFrame === scrubTarget) return;
+		// Let the decoder finish the current seek and skip input positions it didn't reach.
+		scrubAnimation = requestAnimationFrame(() => {
+			scrubAnimation = undefined;
+			const target = scrubTarget;
+			const time = target === undefined ? undefined : manifest?.frames[target]?.time;
+			if (time === undefined || element.seeking) return;
+			requestedScrubFrame = target;
+			if (element.currentTime === time) showScrubFrame(element, time);
+			else element.currentTime = time;
+		});
+	}
+
+	function finishScrub() {
+		sliderPointer = undefined;
+		if (scrubTarget !== undefined) seek(scrubTarget);
+	}
+
+	function endSliderDrag(event: PointerEvent) {
+		if (event.pointerId === sliderPointer) finishScrub();
 	}
 
 	$effect(() => {
 		const element = preview;
-		if (!element || !playing || !element.requestVideoFrameCallback) return;
+		if (!element || (!playing && !scrubbing) || !element.requestVideoFrameCallback) return;
 		let callback = 0;
 		const update: VideoFrameRequestCallback = (_, metadata) => {
-			if (element.paused) return;
-			syncFrame(metadata.mediaTime);
-			callback = element.requestVideoFrameCallback(update);
+			if (scrubbing) showScrubFrame(element, metadata.mediaTime);
+			else if (playing && !element.paused) syncFrame(metadata.mediaTime);
+			if (playing || scrubbing) callback = element.requestVideoFrameCallback(update);
 		};
 		callback = element.requestVideoFrameCallback(update);
 		return () => element.cancelVideoFrameCallback(callback);
@@ -151,6 +221,7 @@
 			element.pause();
 			return;
 		}
+		finishScrub();
 		playError = '';
 		try {
 			if (current && manifest) {
@@ -167,6 +238,7 @@
 	function playbackError() {
 		playing = false;
 		previewUnavailable = true;
+		finishScrub();
 		playError = 'Preview playback is unavailable. You can still inspect indexed frames.';
 	}
 
@@ -174,6 +246,8 @@
 		frameRetry += 1;
 	}
 </script>
+
+<svelte:window onpointerup={endSliderDrag} onpointercancel={endSliderDrag} />
 
 <section aria-label="Video player" class="overflow-hidden rounded-xl border bg-card shadow-xs">
 	<div class="grid place-items-center bg-slate-950">
@@ -202,6 +276,11 @@
 				ontimeupdate={(event) => {
 					const element = event.currentTarget;
 					if (playing && !element.requestVideoFrameCallback) syncFrame(element.currentTime);
+				}}
+				onloadeddata={(event) => showScrubFrame(event.currentTarget, event.currentTarget.currentTime)}
+				onseeked={(event) => {
+					showScrubFrame(event.currentTarget, event.currentTarget.currentTime);
+					requestScrubSeek();
 				}}
 				onerror={playbackError}
 			></video>
@@ -240,12 +319,15 @@
 			type="range"
 			min={0}
 			max={count - 1}
-			value={frame}
+			value={sliderFrame}
 			disabled={count < 2}
 			aria-label="Seek to frame"
-			aria-valuetext={`Frame ${frame + 1} of ${count}`}
+			aria-valuetext={`Frame ${sliderFrame + 1} of ${count}`}
 			class="min-w-24 flex-1 accent-primary dark:accent-sidebar-primary"
-			oninput={(event) => seek(event.currentTarget.valueAsNumber)}
+			onpointerdown={beginSliderDrag}
+			oninput={(event) => changeSlider(event.currentTarget.valueAsNumber)}
+			onchange={finishScrub}
+			onblur={finishScrub}
 		/>
 		<Button variant="ghost" size="sm" disabled={previewUnavailable} onclick={() => (muted = !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>
 	</div>

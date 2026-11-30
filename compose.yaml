@@ -20,7 +20,7 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
     ports:
-      - "127.0.0.1:8001:8001"
+      - "8001:8001"
     depends_on:
       postgres:
         condition: service_healthy
@@ -103,8 +103,8 @@ services:
       - --db-filename
       - /home/temporal/temporal.db
     ports:
-      - "127.0.0.1:17233:7233"
-      - "127.0.0.1:18233:8233"
+      - "17233:7233"
+      - "18233:8233"
     volumes:
       - temporal-data:/home/temporal
     healthcheck:
