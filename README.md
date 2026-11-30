@@ -4,7 +4,7 @@ Anemo is a web studio for reviewing and labeling underwater video. The current b
 
 ## Run locally
 
-Install `uv`, Bun, and Node.js 22.17 or newer. `uv` runs the Python components with Python 3.12 and their pinned dependencies. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [Bun installation](https://bun.com/docs/installation)
+Install `uv`, Bun, and Node.js 22.17 or newer. `uv run` creates a Python 3.12 `.venv` for each service and installs the versions from its `uv.lock`. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [Bun installation](https://bun.com/docs/installation)
 
 From the repository root, build the PWA.
 
@@ -18,7 +18,7 @@ In the same terminal, start FastAPI to serve both the PWA and the API.
 
 ```sh
 cd ../studio
-uv run --python 3.12 --with-requirements requirements.txt python -B -m uvicorn api:app --host 127.0.0.1 --port 8001
+uv run python -B -m uvicorn api:app --host 127.0.0.1 --port 8001
 ```
 
 Open [Anemo Studio](http://127.0.0.1:8001/).
@@ -37,7 +37,7 @@ temporal server start-dev --headless --ip 127.0.0.1 --port 17233
 cd workers/control
 export TEMPORAL_ADDRESS=127.0.0.1:17233
 export TEMPORAL_NAMESPACE=default
-uv run --python 3.12 --with-requirements requirements.txt python -B worker.py
+uv run python -B worker.py
 ```
 
 Check for an `anemo-control@…` workflow poller on `studio-control`.
