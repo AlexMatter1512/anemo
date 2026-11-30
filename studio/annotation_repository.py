@@ -58,19 +58,6 @@ class TrackRequest(BaseModel):
     frame: int = Field(ge=0)
 
 
-def initialize_annotations() -> None:
-    with database(write=True) as db:
-        db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS classes (
-                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS classes_by_project_name ON classes
-                (project_id, (translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')) COLLATE "C");
-            """
-        )
-
-
 def create_class(project_id: str, name: str) -> dict[str, str]:
     class_id = uuid4().hex
     try:
