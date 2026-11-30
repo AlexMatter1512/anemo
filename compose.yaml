@@ -8,6 +8,7 @@ services:
       service: postgres
 
   studio:
+    image: "docker.io/alexmatter/anemo-studio:${ANEMO_IMAGE_TAG:-latest}"
     build:
       context: .
       dockerfile: studio/Dockerfile
@@ -33,6 +34,7 @@ services:
       retries: 15
 
   worker-control:
+    image: "docker.io/alexmatter/anemo-worker-control:${ANEMO_IMAGE_TAG:-latest}"
     build:
       context: .
       dockerfile: workers/Dockerfile
@@ -54,6 +56,7 @@ services:
     stop_signal: SIGINT
 
   worker-cpu:
+    image: "docker.io/alexmatter/anemo-worker-cpu:${ANEMO_IMAGE_TAG:-latest}"
     build:
       context: .
       dockerfile: workers/Dockerfile
@@ -73,6 +76,7 @@ services:
   # Docker Desktop on Apple Silicon cannot pass the GPU through to Linux containers.
   # Run the ML worker on macOS with STUDIO_DEVICE=mps to use the Apple GPU.
   # worker-ml:
+  #   image: "docker.io/alexmatter/anemo-worker-ml:${ANEMO_IMAGE_TAG:-latest}"
   #   build:
   #     context: .
   #     dockerfile: workers/Dockerfile
