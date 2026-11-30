@@ -1,10 +1,15 @@
 import logging
+import re
+from collections.abc import Iterator
+from contextlib import ExitStack
 from pathlib import PurePosixPath
 from typing import Annotated
 from uuid import uuid4
 
 import psycopg
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
+from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 import azure_storage
@@ -13,6 +18,9 @@ import source_storage
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+PRIVATE_MEDIA_HEADERS = {"Cache-Control": "private, no-store"}
+BYTE_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)", re.IGNORECASE | re.ASCII)
+PREVIEW_CONTENT = {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}
 
 
 class Video(BaseModel):
@@ -41,6 +49,19 @@ def list_videos(project_id: str) -> list[Video]:
     return [Video(**record) for record in records]
 
 
+def _ready_video(video_id: str) -> DictRow:
+    try:
+        video = project_repository.get_video_media(video_id)
+    except psycopg.Error:
+        logger.warning("Video media lookup failed video_id=%r", video_id)
+        raise HTTPException(503, "Could not read video metadata.") from None
+    if video is None:
+        raise HTTPException(404, "Video does not exist.")
+    if video["status"] != "ready" or not video["media_key"]:
+        raise HTTPException(409, "Video preparation must finish first.")
+    return video
+
+
 @router.get(
     "/api/videos/{video_id}/frames/{index}",
     response_class=Response,
@@ -52,15 +73,7 @@ def list_videos(project_id: str) -> list[Video]:
     },
 )
 def get_frame(video_id: str, index: int) -> Response:
-    try:
-        video = project_repository.get_video_media(video_id)
-    except psycopg.Error:
-        logger.warning("Frame lookup failed video_id=%r frame_index=%s", video_id, index)
-        raise HTTPException(503, "Could not read video metadata.") from None
-    if video is None:
-        raise HTTPException(404, "Video does not exist.")
-    if video["status"] != "ready" or not video["media_key"]:
-        raise HTTPException(409, "Video preparation must finish first.")
+    video = _ready_video(video_id)
     frame_count = video["frame_count"]
     if index < 0 or (frame_count is not None and index >= frame_count):
         raise HTTPException(404, "Frame is outside this video.")
@@ -73,7 +86,106 @@ def get_frame(video_id: str, index: int) -> Response:
     except azure_storage.StorageError:
         logger.warning("Frame download failed video_id=%r frame_index=%s", video_id, index)
         raise HTTPException(503, "Could not read the frame from storage.") from None
-    return Response(contents, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    return Response(contents, media_type="image/jpeg", headers=PRIVATE_MEDIA_HEADERS)
+
+
+@router.get("/api/videos/{video_id}/manifest")
+def get_manifest(video_id: str) -> Response:
+    video = _ready_video(video_id)
+    try:
+        contents = azure_storage.read_blob(f"{video['media_key']}/manifest.json")
+    except FileNotFoundError:
+        raise HTTPException(404, "Frame timestamps do not exist.") from None
+    except azure_storage.StorageError:
+        logger.warning("Video manifest download failed video_id=%r", video_id)
+        raise HTTPException(503, "Could not read frame timestamps from storage.") from None
+    return Response(contents, media_type="application/json", headers=PRIVATE_MEDIA_HEADERS)
+
+
+def _open_preview(video_id: str) -> Iterator[azure_storage.BlobDownload]:
+    video = _ready_video(video_id)
+    with ExitStack() as stack:
+        try:
+            blob = stack.enter_context(azure_storage.open_blob(f"{video['media_key']}/preview.mp4"))
+        except FileNotFoundError:
+            raise HTTPException(404, "Video preview does not exist.") from None
+        except azure_storage.StorageError:
+            logger.warning("Video preview lookup failed video_id=%r", video_id)
+            raise HTTPException(503, "Could not read the preview from storage.") from None
+        yield blob
+
+
+def _bounded_offset(value: str, size: int) -> int:
+    # Bound conversion even if the request contains more digits than Python allows.
+    digits = value.lstrip("0") or "0"
+    return size if len(digits) > len(str(size)) else min(int(digits), size)
+
+
+def _preview_range(value: str, size: int) -> tuple[int, int] | None:
+    match = BYTE_RANGE.fullmatch(value.strip())
+    if not match:
+        return None
+    first, last = match.groups()
+    if first:
+        start = _bounded_offset(first, size)
+        end = _bounded_offset(last, size - 1) if last and size else size - 1
+        return start, end
+    if last:
+        return size - _bounded_offset(last, size), size - 1
+    return None
+
+
+def _preview_chunks(chunks: Iterator[bytes], video_id: str) -> Iterator[bytes]:
+    try:
+        yield from chunks
+    except (FileNotFoundError, azure_storage.StorageError):
+        logger.warning("Video preview stream interrupted video_id=%r", video_id)
+        raise
+
+
+@router.head("/api/videos/{video_id}/preview", response_class=Response)
+@router.get(
+    "/api/videos/{video_id}/preview",
+    response_class=StreamingResponse,
+    responses={
+        200: {"description": "MP4 preview", "content": PREVIEW_CONTENT},
+        206: {"description": "Partial MP4 preview", "content": PREVIEW_CONTENT},
+        416: {"description": "Byte range does not overlap the preview"},
+    },
+)
+def get_preview(
+    video_id: str,
+    request: Request,
+    blob: Annotated[azure_storage.BlobDownload, Depends(_open_preview, scope="request")],
+) -> Response:
+    headers = {**PRIVATE_MEDIA_HEADERS, "Accept-Ranges": "bytes", "ETag": blob.etag}
+    status = 200
+    start, end = 0, blob.size - 1
+    if request.method == "GET" and request.headers.get("if-range", blob.etag) == blob.etag:
+        interval = _preview_range(",".join(request.headers.getlist("range")), blob.size)
+        if interval is not None:
+            start, end = interval
+            if start > end:
+                headers["Content-Range"] = f"bytes */{blob.size}"
+                return Response(status_code=416, headers=headers)
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{blob.size}"
+
+    length = end - start + 1
+    headers["Content-Length"] = str(length)
+    if request.method == "HEAD" or length == 0:
+        return Response(media_type="video/mp4", headers=headers)
+
+    try:
+        chunks = blob.download(offset=start, length=length)
+    except FileNotFoundError:
+        raise HTTPException(404, "Video preview does not exist.") from None
+    except azure_storage.StorageError:
+        logger.warning("Video preview download failed video_id=%r", video_id)
+        raise HTTPException(503, "Could not read the preview from storage.") from None
+    return StreamingResponse(
+        _preview_chunks(chunks, video_id), status_code=status, headers=headers, media_type="video/mp4"
+    )
 
 
 def _discard_unreferenced_source(project_id: str, video_id: str, source_key: str) -> None:

@@ -1,16 +1,22 @@
 """Access artifacts in Studio's private Azure Blob container."""
 
 import os
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 
+from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.storage.blob import BlobClient
+
+DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 
 
 class StorageError(RuntimeError):
     pass
 
 
-def blob_client(key: str) -> BlobClient:
+def blob_client(key: str, **options) -> BlobClient:
     connection = os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
     if not connection:
         raise StorageError("Video storage is not configured.")
@@ -19,17 +25,70 @@ def blob_client(key: str) -> BlobClient:
         container_name=os.environ.get("STUDIO_AZURE_CONTAINER") or "anemo",
         blob_name=key,
         logging_enable=False,
+        **options,
     )
 
 
-def read_blob(key: str) -> bytes:
+@contextmanager
+def _read_errors() -> Iterator[None]:
     failure = "Could not read the artifact from storage."
     try:
-        with blob_client(key) as blob:
-            return blob.download_blob().readall()
+        yield
     except ResourceNotFoundError as error:
         if getattr(error, "error_code", None) in (None, "BlobNotFound"):
             raise FileNotFoundError("The artifact does not exist.") from None
         raise StorageError(failure) from None
     except (AzureError, OSError, ValueError):
         raise StorageError(failure) from None
+
+
+def read_blob(key: str) -> bytes:
+    with _read_errors(), blob_client(key) as blob:
+        return blob.download_blob().readall()
+
+
+def _download_chunks(chunks: Iterator[bytes]) -> Iterator[bytes]:
+    with _read_errors():
+        yield from chunks
+
+
+@dataclass(frozen=True, slots=True)
+class BlobDownload:
+    _blob: BlobClient
+    size: int
+    _etag: str
+
+    @property
+    def etag(self) -> str:
+        return self._etag if self._etag.startswith('"') else f'"{self._etag}"'
+
+    def download(self, *, offset: int = 0, length: int | None = None) -> Iterator[bytes]:
+        """Start the read before returning its remaining chunks to the caller."""
+        if self.size == 0 or length == 0:
+            return iter(())
+        with _read_errors():
+            download = self._blob.download_blob(
+                offset=offset,
+                length=length,
+                etag=self._etag,
+                match_condition=MatchConditions.IfNotModified,
+                max_concurrency=1,
+                decompress=False,
+            )
+            return _download_chunks(download.chunks())
+
+
+@contextmanager
+def open_blob(key: str) -> Iterator[BlobDownload]:
+    """Keep the Blob client open for a bounded, revision-pinned download."""
+    with ExitStack() as stack:
+        with _read_errors():
+            blob = stack.enter_context(blob_client(
+                key,
+                max_single_get_size=DOWNLOAD_CHUNK_SIZE,
+                max_chunk_get_size=DOWNLOAD_CHUNK_SIZE,
+            ))
+            properties = blob.get_blob_properties()
+        if properties.size is None or not properties.etag:
+            raise StorageError("Could not read the artifact's size or ETag from storage.")
+        yield BlobDownload(blob, properties.size, properties.etag)
