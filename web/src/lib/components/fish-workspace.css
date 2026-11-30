@@ -1,0 +1,36 @@
+.fish-panel {
+	border: 1px solid var(--border);
+	border-radius: .875rem;
+	background: var(--card);
+	padding: 1.125rem;
+}
+
+.fish-field {
+	width: 100%;
+	min-width: 0;
+	min-height: 2.25rem;
+	border: 1px solid var(--border);
+	border-radius: .5rem;
+	background: var(--background);
+	padding: .4rem .625rem;
+	font-size: .875rem;
+}
+
+.fish-field:focus-visible {
+	outline: 2px solid #38bdf8;
+	outline-offset: 2px;
+}
+
+.fish-primary {
+	background: #0369a1;
+	color: #fff;
+}
+
+.fish-primary:hover {
+	background: #075985;
+}
+
+.fish-quiet {
+	color: var(--muted-foreground);
+	font-size: .875rem;
+}

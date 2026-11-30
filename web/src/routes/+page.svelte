@@ -3,16 +3,11 @@
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { toggleMode } from 'mode-watcher';
-	import VideoLibrary from '#lib/components/VideoLibrary.svelte';
+	import ProjectWorkspace from '#lib/components/ProjectWorkspace.svelte';
+	import type { Project, Route, View } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-
-	type Project = {
-		id: string;
-		name: string;
-		created_at: string;
-	};
 
 	const createdDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 	let projects = $state.raw<Project[] | null | undefined>(undefined);
@@ -20,8 +15,18 @@
 	let submitting = $state(false);
 	let formError = $state<{ message: string; invalidName: boolean } | null>(null);
 	let mounted = $state(false);
-	const projectId = $derived(mounted ? page.url.searchParams.get('project') : null);
-	const selectedProject = $derived(projects?.find((project) => project.id === projectId));
+	const views: View[] = ['overview', 'videos', 'video', 'datasets', 'models', 'jobs'];
+	const route = $derived.by((): Route => {
+		const query = mounted ? page.url.searchParams : null;
+		const view = query?.get('view') as View | null | undefined;
+		return {
+			project: query?.get('project') ?? '',
+			view: view && views.includes(view) ? view : 'videos',
+			video: query?.get('video') ?? '',
+			build: query?.get('build') ?? ''
+		};
+	});
+	const selectedProject = $derived(projects?.find((project) => project.id === route.project));
 
 	function requestProjects(init?: RequestInit) {
 		return fetch('/api/projects', {
@@ -81,9 +86,12 @@
 </script>
 
 <svelte:head>
-	<title>{selectedProject ? `Video library · ${selectedProject.name}` : 'Projects'} | Anemo Studio</title>
+	<title>{selectedProject?.name ?? 'Projects'} | Anemo Studio</title>
 </svelte:head>
 
+{#if selectedProject}
+	{#key selectedProject.id}<ProjectWorkspace project={selectedProject} projects={projects ?? []} {route} />{/key}
+{:else}
 <div class="min-h-screen bg-muted/30">
 	<header class="border-b bg-background">
 		<div class="mx-auto flex h-16 max-w-4xl items-center justify-between gap-4 px-5 sm:px-8">
@@ -96,15 +104,11 @@
 	</header>
 
 	<main class="mx-auto max-w-4xl px-5 py-10 sm:px-8 sm:py-14">
-		{#if projectId !== null}
+		{#if route.project}
 			<Button href={resolve('/')} size="sm" variant="outline" class="mb-5 gap-2">
 				<span aria-hidden="true">←</span> All projects
 			</Button>
-			{#if selectedProject}
-				{#key selectedProject.id}
-					<VideoLibrary projectId={selectedProject.id} projectName={selectedProject.name} />
-				{/key}
-			{:else if projects === undefined}
+			{#if projects === undefined}
 				<p role="status" class="text-sm text-muted-foreground">Loading project…</p>
 			{:else if projects === null}
 				<div class="rounded-xl border bg-card p-5 text-sm">
@@ -175,7 +179,7 @@
 									<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word font-medium">
 										<a
 											href={`${resolve('/')}?project=${encodeURIComponent(project.id)}`}
-											class="rounded-sm text-emerald-800 underline-offset-4 hover:underline focus-visible:outline-2 dark:text-emerald-200"
+											class="rounded-sm text-sky-800 underline-offset-4 hover:underline focus-visible:outline-2 dark:text-sky-200"
 										>{project.name}</a>
 									</Table.Cell>
 									<Table.Cell class="px-4 py-3 text-right text-muted-foreground">
@@ -194,3 +198,4 @@
 		{/if}
 	</main>
 </div>
+{/if}

@@ -1,26 +1,29 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
+	import FileVideo from '@lucide/svelte/icons/file-video';
+	import Upload from '@lucide/svelte/icons/upload';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
+	import { media, type Route, type Video } from '#lib/domain.js';
 
-	type Video = {
-		id: string;
-		name: string | null;
-		status: string | null;
-		duration: number | null;
-		frame_count: number | null;
-		created_at: string | null;
-		error: string | null;
+	type Props = {
+		projectId: string;
+		projectName: string;
+		href: (route: Partial<Route>) => string;
+		overview?: Snippet;
+		onUploaded: () => Promise<void>;
 	};
 
-	let { projectId, projectName }: { projectId: string; projectName: string } = $props();
+	let { projectId, projectName, href, overview, onUploaded }: Props = $props();
 	const endpoint = $derived(`/api/projects/${encodeURIComponent(projectId)}/videos`);
 	const addedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 	const statusName = { processing: 'Processing', ready: 'Ready', failed: 'Failed', unknown: 'Unknown' };
 	const statusColor = {
 		processing: 'bg-sky-50 text-sky-800 dark:bg-sky-950 dark:text-sky-200',
-		ready: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
+		ready: 'bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200',
 		failed: 'bg-destructive/10 text-destructive',
 		unknown: 'bg-muted text-muted-foreground'
 	};
@@ -39,7 +42,8 @@
 
 	const visibleVideos = $derived.by(() => {
 		const filter = query.trim().toLowerCase();
-		return (videos ?? []).filter((video) => displayName(video).toLowerCase().includes(filter));
+		const filtered = (videos ?? []).filter((video) => displayName(video).toLowerCase().includes(filter));
+		return overview ? filtered.slice(0, 4) : filtered;
 	});
 
 	onMount(() => {
@@ -111,6 +115,7 @@
 			videos = [uploaded, ...(videos ?? []).filter((video) => video.id !== uploaded.id)];
 			query = '';
 			void refreshVideos();
+			void onUploaded();
 		} catch {
 			uploadError = 'Couldn’t confirm the upload. Check the library before trying again.';
 			void refreshVideos();
@@ -152,6 +157,10 @@
 		return video.name?.trim() ? video.name : 'Untitled video';
 	}
 
+	function hideThumbnail(event: Event) {
+		if (event.currentTarget instanceof HTMLImageElement) event.currentTarget.style.visibility = 'hidden';
+	}
+
 	function displayStatus(status: Video['status']) {
 		return status === 'processing' || status === 'ready' || status === 'failed' ? status : 'unknown';
 	}
@@ -172,7 +181,7 @@
 
 <div class="mb-6 min-w-0">
 	<p class="mb-1 text-sm text-muted-foreground wrap-break-word">{projectName}</p>
-	<h1 class="text-3xl font-semibold tracking-tight">Video library</h1>
+	<h1 class="text-3xl font-semibold tracking-tight">{overview ? 'Project overview' : 'Video library'}</h1>
 </div>
 
 <section
@@ -186,7 +195,7 @@
 		<h2 id="import-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">
 			{dragging ? 'Drop your video' : 'Import a video'}
 		</h2>
-		<p class="mt-2 max-w-56 text-sm leading-relaxed text-[#dce8d8] sm:max-w-none">
+		<p class="mt-2 max-w-56 text-sm leading-relaxed text-[#dbeaf3] sm:max-w-none">
 			Drop a video here or choose one to add to this project.
 		</p>
 		<input
@@ -197,13 +206,14 @@
 			hidden
 		/>
 		<Button
-			class="mt-5 bg-[#d2edba] px-4 text-[#1b352b] hover:bg-[#e0f6cf] focus-visible:ring-[#d2edba]/60"
+			class="mt-5 px-4 hover:bg-[#d7edfd] focus-visible:ring-primary/60"
 			disabled={uploadingName !== null}
 			onclick={() => fileInput.click()}
 		>
+			<Upload aria-hidden="true" />
 			{uploadingName === null ? 'Upload video' : 'Uploading…'}
 		</Button>
-		<div role="status" class="text-sm text-[#dce8d8] wrap-break-word">
+		<div role="status" class="text-sm text-[#dbeaf3] wrap-break-word">
 			{#if uploadingName !== null}<p class="mt-3">Uploading {uploadingName}</p>{/if}
 		</div>
 	</div>
@@ -219,10 +229,14 @@
 	</p>
 {/if}
 
-<section aria-labelledby="videos-heading" class="overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs">
+{@render overview?.()}
+
+<Card.Root aria-labelledby="videos-heading" class="gap-0 py-0">
 	<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
-		<h2 id="videos-heading" class="text-base font-semibold">All videos</h2>
-		{#if videos?.length}
+		<h2 id="videos-heading" class="text-base font-semibold">{overview ? 'Recent videos' : 'All videos'}</h2>
+		{#if overview}
+			<Button href={href({ view: 'videos' })} variant="ghost" size="sm">View library</Button>
+		{:else if videos?.length}
 			<Input
 				type="search"
 				aria-label="Search videos"
@@ -263,21 +277,35 @@
 					{@const date = displayDate(video.created_at)}
 					<Table.Row>
 						<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word sm:px-5">
-							<p class="font-medium">{displayName(video)}</p>
-							{#if video.status === 'failed' && video.error}
-								<p class="mt-1 text-xs text-destructive">{video.error}</p>
-							{:else if details}
-								<p class="mt-1 text-xs text-muted-foreground">{details}</p>
-							{/if}
+							<div class="flex min-w-0 items-center gap-3">
+								<div class="relative grid h-10 w-14 shrink-0 place-items-center overflow-hidden rounded-md border bg-muted text-muted-foreground" aria-hidden="true">
+									<FileVideo class="size-4" />
+									{#if status === 'ready'}
+									<img src={`${media(video.id)}/frames/0`} alt="" loading="lazy" class="absolute inset-0 size-full object-cover" onerror={hideThumbnail} />
+									{/if}
+								</div>
+								<div class="min-w-0">
+									{#if status === 'ready'}
+										<a class="font-medium underline-offset-4 hover:underline" href={href({ view: 'video', video: video.id })}>{displayName(video)}</a>
+									{:else}
+										<p class="font-medium">{displayName(video)}</p>
+									{/if}
+									{#if video.status === 'failed' && video.error}
+										<p class="mt-1 text-xs text-destructive">{video.error}</p>
+									{:else if details}
+										<p class="mt-1 text-xs text-muted-foreground">{details}</p>
+									{/if}
+								</div>
+							</div>
 						</Table.Cell>
 						<Table.Cell class="px-4 py-3 sm:px-5">
-							<span
+							<Badge variant="secondary"
 								aria-live="polite"
 								class={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium ${statusColor[status]}`}
 							>
 								<span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>
 								{statusName[status]}
-							</span>
+							</Badge>
 						</Table.Cell>
 						<Table.Cell class="hidden px-5 py-3 text-right text-muted-foreground sm:table-cell">
 							{#if date && video.created_at}<time datetime={video.created_at}>{date}</time>{/if}
@@ -287,16 +315,16 @@
 			</Table.Body>
 		</Table.Root>
 	{/if}
-</section>
+</Card.Root>
 
 <style>
 	.import-hero {
-		background: linear-gradient(115deg, #203c32 10%, #31564a 70%, #396456);
-		color: #f5faef;
+		background: linear-gradient(115deg, #20394c 10%, #2f516b 70%, #3d6280);
+		color: #f0f8ff;
 	}
 
 	.dragging {
-		outline: 2px solid #89b87a;
+		outline: 2px solid #9ecdf0;
 		outline-offset: 3px;
 	}
 
@@ -304,7 +332,7 @@
 		position: absolute;
 		inset: 0 0 0 auto;
 		width: 43%;
-		background-image: linear-gradient(#c7e6c51f 1px, transparent 1px), linear-gradient(90deg, #c7e6c51f 1px, transparent 1px);
+		background-image: linear-gradient(#bddff71f 1px, transparent 1px), linear-gradient(90deg, #bddff71f 1px, transparent 1px);
 		background-size: 24px 24px;
 		mask-image: linear-gradient(90deg, transparent, #000 28%);
 		pointer-events: none;
@@ -314,10 +342,10 @@
 		position: absolute;
 		width: 56%;
 		height: 58%;
-		border: 1px solid #c3dfb97a;
+		border: 1px solid #b3daff7a;
 		border-radius: 8px;
-		background: #6b9d8266;
-		box-shadow: 6px 8px 0 #152e2652;
+		background: #76a9d366;
+		box-shadow: 6px 8px 0 #15283852;
 	}
 
 	.film::before,
@@ -326,21 +354,21 @@
 		inset-inline: 7%;
 		height: 7%;
 		border-radius: 2px;
-		background: repeating-linear-gradient(90deg, #cee5b88c 0 9%, transparent 9% 15%);
+		background: repeating-linear-gradient(90deg, #c4e3fc8c 0 9%, transparent 9% 15%);
 		content: '';
 	}
 
 	.film::before { top: 6%; }
 	.film::after { bottom: 6%; }
 	.film-back { left: 31%; top: 20%; transform: rotate(9deg); }
-	.film-front { left: 21%; top: 23%; transform: rotate(-9deg); background: #5a8873; }
+	.film-front { left: 21%; top: 23%; transform: rotate(-9deg); background: #6693b0; }
 
 	.film-front > span {
 		position: absolute;
 		inset: 19% 8%;
-		border: 1px solid #cee5b84d;
+		border: 1px solid #c4e3fc4d;
 		border-radius: 3px;
-		background: linear-gradient(145deg, #a7caa354, #244a40);
+		background: linear-gradient(145deg, #b4dffc54, #2a4e69);
 	}
 
 	@media (max-width: 639px) {
