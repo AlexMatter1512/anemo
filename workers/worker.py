@@ -10,18 +10,20 @@ from temporalio.worker import Worker
 
 from compute_activity import compute
 from control.activities import fail, publish
+from control.model_inspection import InspectModelCheckpoint, PrepareFactoryModel
 from control.workflows import ControlWorkerReady, ProbeVideo, StudioJob
 from cpu.activities import cpu_worker_ready, probe_video
+from ml.model_inspection import inspect_model_checkpoint, prepare_factory_model
 from shared import store
 from task_logging import TaskLoggingInterceptor, configure_logging
 
 ROLE_TASKS = {
     "control": {
-        "workflows": [ControlWorkerReady, ProbeVideo, StudioJob],
+        "workflows": [ControlWorkerReady, ProbeVideo, StudioJob, InspectModelCheckpoint, PrepareFactoryModel],
         "activities": [publish, fail],
     },
     "cpu": {"activities": [cpu_worker_ready, probe_video, compute], "max_concurrent_activities": 2},
-    "ml": {"activities": [compute], "max_concurrent_activities": 1},
+    "ml": {"activities": [compute, inspect_model_checkpoint, prepare_factory_model], "max_concurrent_activities": 1},
 }
 
 
