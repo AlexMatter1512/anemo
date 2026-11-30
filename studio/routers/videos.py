@@ -4,9 +4,10 @@ from typing import Annotated
 from uuid import uuid4
 
 import psycopg
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
+import azure_storage
 import project_repository
 import source_storage
 
@@ -38,6 +39,41 @@ def list_videos(project_id: str) -> list[Video]:
     if records is None:
         raise HTTPException(404, "Project does not exist.")
     return [Video(**record) for record in records]
+
+
+@router.get(
+    "/api/videos/{video_id}/frames/{index}",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Indexed JPEG frame",
+            "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}},
+        },
+    },
+)
+def get_frame(video_id: str, index: int) -> Response:
+    try:
+        video = project_repository.get_video_media(video_id)
+    except psycopg.Error:
+        logger.warning("Frame lookup failed video_id=%r frame_index=%s", video_id, index)
+        raise HTTPException(503, "Could not read video metadata.") from None
+    if video is None:
+        raise HTTPException(404, "Video does not exist.")
+    if video["status"] != "ready" or not video["media_key"]:
+        raise HTTPException(409, "Video preparation must finish first.")
+    frame_count = video["frame_count"]
+    if index < 0 or (frame_count is not None and index >= frame_count):
+        raise HTTPException(404, "Frame is outside this video.")
+
+    key = f"{video['media_key']}/frames/{index:06d}.jpg"
+    try:
+        contents = azure_storage.read_blob(key)
+    except FileNotFoundError:
+        raise HTTPException(404, "Frame does not exist.") from None
+    except azure_storage.StorageError:
+        logger.warning("Frame download failed video_id=%r frame_index=%s", video_id, index)
+        raise HTTPException(503, "Could not read the frame from storage.") from None
+    return Response(contents, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 def _discard_unreferenced_source(project_id: str, video_id: str, source_key: str) -> None:

@@ -1,35 +1,20 @@
 """Store immutable video uploads in the private Azure Blob container."""
 
 import hashlib
-import os
 from collections.abc import Iterator
 from itertools import chain
 from typing import BinaryIO
 
 from azure.core.exceptions import AzureError, ResourceNotFoundError
-from azure.storage.blob import BlobClient
+
+from azure_storage import StorageError as SourceStorageError
+from azure_storage import blob_client
 
 BLOCK_SIZE = 1024 * 1024
 
 
 class EmptyUploadError(ValueError):
     pass
-
-
-class SourceStorageError(RuntimeError):
-    pass
-
-
-def _blob(key: str) -> BlobClient:
-    connection = os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
-    if not connection:
-        raise SourceStorageError("Video storage is not configured.")
-    return BlobClient.from_connection_string(
-        connection,
-        container_name=os.environ.get("STUDIO_AZURE_CONTAINER") or "anemo",
-        blob_name=key,
-        logging_enable=False,
-    )
 
 
 def write_source(key: str, upload: BinaryIO) -> str:
@@ -45,7 +30,7 @@ def write_source(key: str, upload: BinaryIO) -> str:
                 digest.update(chunk)
                 yield chunk
 
-        with _blob(key) as blob:
+        with blob_client(key) as blob:
             blob.upload_blob(chunks(), overwrite=False, max_concurrency=1)
     except EmptyUploadError:
         raise
@@ -57,7 +42,7 @@ def write_source(key: str, upload: BinaryIO) -> str:
 def delete_source(key: str) -> None:
     """Remove a source whose video record did not commit."""
     try:
-        with _blob(key) as blob:
+        with blob_client(key) as blob:
             blob.delete_blob()
     except ResourceNotFoundError:
         return

@@ -105,6 +105,14 @@ def list_videos(project_id: str) -> list[DictRow] | None:
         ).fetchall()
 
 
+def get_video_media(video_id: str) -> DictRow | None:
+    with database() as db:
+        return db.execute(
+            "SELECT media_key, status, frame_count FROM videos WHERE id=%s",
+            (video_id,),
+        ).fetchone()
+
+
 def create_video_import(project_id: str, video_id: str, name: str, source_key: str, source_hash: str) -> DictRow:
     created_at = datetime.now(UTC).isoformat()
     job_id = uuid4().hex
