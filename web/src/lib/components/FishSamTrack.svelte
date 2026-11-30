@@ -1,17 +1,18 @@
 <script lang="ts">
-	import { api, media, type Job, type Label, type Mask } from '#lib/domain.js';
+	import { api, media, type Job, type Label, type Manifest, type Mask } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import FishRangeFields from './FishRangeFields.svelte';
 	import { fishError, fishPath, frameBounds, type FishBuildDetail, type FishRange } from './fish-workflow.js';
+	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	type Prompt = { frame: number; x: number; y: number; positive: boolean };
 	type SamMode = 'preview' | 'propagate';
 	type Tracking = { mode: SamMode; frame: number; revision: number; job: Job };
 	type Result = { mask: Mask | null; observed_frames: number };
 
-	let { build, frameCount, classes, onAdded, onClose }: {
+	let { build, frameCount: savedFrameCount, classes, onAdded, onClose }: {
 		build: FishBuildDetail;
 		frameCount: number;
 		classes: Label[];
@@ -29,18 +30,56 @@
 	let error = $state('');
 	let busy = $state(false);
 	let species = $state('');
+	let manifest = $state.raw<Manifest | null>(null);
+	let manifestError = $state(false);
+	let preview = $state<HTMLVideoElement>();
+	let playing = $state(false);
+	let previewUnavailable = $state(false);
+	let playError = $state('');
+	let loadedFrame = $state(-1);
 	let failedFrame = $state(-1);
 	let base = $derived(fishPath(build.id) + '/sam');
+	let source = $derived(media(build.video_id));
+	let frameCount = $derived(manifest?.frames.length || savedFrameCount);
 	let intervals = $derived(build.intervals ?? []);
 	let bounds = $derived(frameBounds(range, intervals, frameCount));
 	let frame = $derived(bounds ? Math.min(bounds.last, Math.max(bounds.first, selected)) : 0);
+	let timestamp = $derived(manifest?.frames[frame]?.time);
 	let points = $derived(prompts.filter((point) => bounds && point.frame >= bounds.first && point.frame <= bounds.last));
 	let framePoints = $derived(points.filter((point) => point.frame === frame));
+	let anchors = $derived([...new Set(points.filter((point) => point.positive).map((point) => point.frame))].sort((a, b) => a - b));
 	let seeded = $derived(points.some((point) => point.positive));
 	let runningId = $derived(tracking && ['queued', 'running'].includes(tracking.job.status) ? tracking.job.id : '');
 	let completedId = $derived(tracking?.job.status === 'completed' ? tracking.job.id : '');
 	let locked = $derived(busy || !!runningId);
 	let mask = $derived(overlay && overlay.id === completedId && overlay.frame === frame ? overlay.result.mask : null);
+
+	$effect(() => {
+		const id = build.video_id;
+		const controller = new AbortController();
+		void api<Manifest>('/videos/' + encodeURIComponent(id) + '/manifest', 'GET', undefined, controller.signal)
+			.then((value) => {
+				if (controller.signal.aborted) return;
+				if (value.frames.length) manifest = value;
+				else manifestError = true;
+			})
+			.catch(() => {
+				if (!controller.signal.aborted) manifestError = true;
+			});
+		return () => controller.abort();
+	});
+
+	$effect(() => {
+		const element = preview;
+		if (!playing || !element?.requestVideoFrameCallback) return;
+		let callback = element.requestVideoFrameCallback(update);
+		function update(_: number, metadata: VideoFrameCallbackMetadata) {
+			if (!element || element.paused) return;
+			playbackFrame(element, metadata.mediaTime);
+			if (!element.paused) callback = element.requestVideoFrameCallback(update);
+		}
+		return () => element.cancelVideoFrameCallback(callback);
+	});
 
 	$effect(() => {
 		const id = runningId;
@@ -71,7 +110,7 @@
 		const id = completedId;
 		const index = frame;
 		const path = base;
-		if (!id || (tracking?.mode === 'preview' && tracking.frame !== index)) return;
+		if (!id || playing || (tracking?.mode === 'preview' && tracking.frame !== index)) return;
 		const controller = new AbortController();
 		void api<Result>(path + '/' + encodeURIComponent(id) + '/frames/' + index, 'GET', undefined, controller.signal)
 			.then((result) => {
@@ -84,6 +123,61 @@
 			});
 		return () => controller.abort();
 	});
+
+	function pausePlayback() {
+		preview?.pause();
+		playing = false;
+	}
+
+	function seek(index: number) {
+		pausePlayback();
+		if (!bounds) return;
+		const next = Math.min(bounds.last, Math.max(bounds.first, index));
+		if (next !== frame) {
+			loadedFrame = -1;
+			failedFrame = -1;
+		}
+		selected = next;
+	}
+
+	function changeRange(next: FishRange) {
+		const previous = frame;
+		range = next;
+		seek(previous);
+		if (frame !== previous) {
+			loadedFrame = -1;
+			failedFrame = -1;
+		}
+		resetResult();
+	}
+
+	function playbackFrame(element: HTMLVideoElement, time: number) {
+		if (!playing || !manifest || !bounds || element.paused || element.seeking) return;
+		const index = framePositionAtTime(manifest.frames, time);
+		if (index >= bounds.last && bounds.last < manifest.frames.length - 1) seek(bounds.last);
+		else selected = Math.min(bounds.last, Math.max(bounds.first, index));
+	}
+
+	async function togglePlayback() {
+		const element = preview;
+		if (!element || !manifest || !bounds) return;
+		if (!element.paused) {
+			playbackFrame(element, element.currentTime);
+			pausePlayback();
+			return;
+		}
+		playError = '';
+		const start = frame === bounds.last ? bounds.first : frame;
+		try {
+			element.currentTime = manifest.frames[start].time;
+			selected = start;
+			await element.play();
+		} catch (reason) {
+			if (!previewUnavailable && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+				playError = 'Could not start preview playback. You can still step through the indexed frames.';
+			}
+		}
+	}
 
 	function paintOverlay(element: HTMLCanvasElement) {
 		const current = mask;
@@ -117,6 +211,7 @@
 	}
 
 	function place(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+		if (playing || loadedFrame !== frame) return;
 		const box = event.currentTarget.getBoundingClientRect();
 		const x = event.detail ? (event.clientX - box.left) / box.width : 0.5;
 		const y = event.detail ? (event.clientY - box.top) / box.height : 0.5;
@@ -145,6 +240,7 @@
 
 	function run(mode: SamMode) {
 		if (!bounds || !seeded || locked) return;
+		pausePlayback();
 		const revision = build.revision;
 		const index = frame;
 		void request(async () => {
@@ -181,46 +277,93 @@
 	</div>
 	<fieldset class="grid gap-3" disabled={locked}>
 		<legend class="sr-only">Tracking range</legend>
-		<FishRangeFields {intervals} {frameCount} {range} onRange={(next) => { range = next; resetResult(); }} />
+		<FishRangeFields {intervals} {frameCount} {range} onRange={changeRange} />
 	</fieldset>
 	{#if bounds}
 		<div class="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
 			<div class="grid content-start gap-2">
-				{#if failedFrame === frame}
-					<p class="rounded-md border p-3 text-sm" role="status">The indexed image for this frame is unavailable.</p>
-				{:else}
-					{#key frame}
-						<button type="button" class="relative block w-full overflow-hidden rounded-md border text-left disabled:cursor-not-allowed"
-							disabled={locked}
-							aria-label={'Place ' + ((!seeded || include) ? 'include' : 'exclude') + ' point on frame ' + (frame + 1)}
-							onclick={place}>
-							<img class="block w-full" src={media(build.video_id) + '/frames/' + frame}
-								alt={'Video frame ' + (frame + 1)} onerror={() => (failedFrame = frame)} />
-							{#if mask}
-								<canvas {@attach paintOverlay} class="pointer-events-none absolute inset-0 size-full" aria-hidden="true"></canvas>
-							{/if}
-							{#each framePoints as point (point)}
-								<span class={'pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow ' + (point.positive ? 'bg-sky-500' : 'bg-rose-500')}
-									style:left={(point.x * 100) + '%'} style:top={(point.y * 100) + '%'}></span>
-							{/each}
-						</button>
-					{/key}
-				{/if}
-				<label class="grid gap-1 text-sm">
-					Frame {frame + 1} of {frameCount}
-					<input type="range" class="w-full accent-primary dark:accent-sidebar-primary" min={bounds.first} max={bounds.last}
-						value={frame} oninput={(event) => (selected = event.currentTarget.valueAsNumber)} />
-				</label>
-				<div class="flex gap-2">
-					<Button size="sm" variant="outline" disabled={frame <= bounds.first} onclick={() => (selected = frame - 1)}>Previous frame</Button>
-					<Button size="sm" variant="outline" disabled={frame >= bounds.last} onclick={() => (selected = frame + 1)}>Next frame</Button>
+				<div class="relative" style:aspect-ratio={manifest ? `${manifest.width} / ${manifest.height}` : undefined}>
+					{#if manifest}
+						<video bind:this={preview} src={source + '/preview'} preload="metadata" muted playsinline aria-hidden="true"
+							class="absolute inset-0 size-full rounded-md border object-contain" style:visibility={playing ? 'visible' : 'hidden'}
+							onplay={(event) => {
+								if (event.currentTarget.paused) return;
+								playing = true;
+								loadedFrame = -1;
+								failedFrame = -1;
+							}}
+							onpause={(event) => { if (event.currentTarget.paused) playing = false; }}
+							onended={() => seek(bounds.last)}
+							ontimeupdate={(event) => {
+								const element = event.currentTarget;
+								if (!element.requestVideoFrameCallback || (bounds.last < frameCount - 1 &&
+									element.currentTime >= (manifest?.frames[bounds.last]?.time ?? Infinity))) playbackFrame(element, element.currentTime);
+							}}
+							onerror={() => {
+								playing = false;
+								previewUnavailable = true;
+								playError = 'Preview playback is unavailable. You can still step through the indexed frames.';
+							}}></video>
+					{/if}
+					{#if !playing}
+						{#if failedFrame === frame}
+							<p class="rounded-md border p-3 text-sm" role="status">The indexed image for this frame is unavailable.</p>
+						{:else}
+							{#key frame}
+								{@const index = frame}
+								<button type="button" class="relative block w-full overflow-hidden rounded-md border text-left disabled:cursor-not-allowed"
+									disabled={locked || loadedFrame !== index}
+									aria-label={'Place ' + ((!seeded || include) ? 'include' : 'exclude') + ' point on frame ' + (index + 1)}
+									onclick={place}>
+									<img class="block w-full" src={source + '/frames/' + index} alt={'Video frame ' + (index + 1)}
+										onload={() => { if (frame === index) loadedFrame = index; }} onerror={() => { if (frame === index) failedFrame = index; }} />
+									{#if loadedFrame === index}
+										{#if mask}
+											<canvas {@attach paintOverlay} class="pointer-events-none absolute inset-0 size-full" aria-hidden="true"></canvas>
+										{/if}
+										{#each framePoints as point (point)}
+											<span class={'pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow ' + (point.positive ? 'bg-sky-500' : 'bg-rose-500')}
+												style:left={(point.x * 100) + '%'} style:top={(point.y * 100) + '%'}></span>
+										{/each}
+									{/if}
+								</button>
+							{/key}
+						{/if}
+					{/if}
 				</div>
+				<label class="grid gap-1 text-sm">
+					<span class="flex items-center justify-between gap-2 tabular-nums">
+						<span>Frame {frame + 1} of {frameCount}</span>
+						{#if timestamp !== undefined}<span class="fish-quiet">{videoTimestamp(timestamp)}</span>{/if}
+					</span>
+					<input type="range" class="w-full accent-primary dark:accent-sidebar-primary" min={bounds.first} max={bounds.last}
+						value={frame} aria-label="Seek to frame" aria-valuetext={`Frame ${frame + 1} of ${frameCount}`}
+						oninput={(event) => seek(event.currentTarget.valueAsNumber)} />
+				</label>
+				<div class="flex flex-wrap gap-2">
+					<Button size="sm" variant="outline" disabled={!manifest || previewUnavailable || bounds.first === bounds.last}
+						onclick={togglePlayback}>{playing ? 'Pause' : 'Play'}</Button>
+					<Button size="sm" variant="outline" disabled={frame <= bounds.first} onclick={() => seek(frame - 1)}>Previous frame</Button>
+					<Button size="sm" variant="outline" disabled={frame >= bounds.last} onclick={() => seek(frame + 1)}>Next frame</Button>
+				</div>
+				{#if playError || manifestError}
+					<p class="fish-quiet" role="status">{playError || 'Playback timing is unavailable. You can still step through the indexed frames.'}</p>
+				{/if}
+				{#if anchors.length}
+					<div class="flex flex-wrap items-center gap-2" role="group" aria-label="Prompt frames">
+						<span class="fish-quiet">Prompt frames</span>
+						{#each anchors as anchor (anchor)}
+							<Button size="sm" variant={anchor === frame ? 'secondary' : 'outline'} aria-pressed={anchor === frame}
+								aria-label={'Go to prompt frame ' + (anchor + 1)} onclick={() => seek(anchor)}>{anchor + 1}</Button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 			<div class="grid content-start gap-3">
 				<div class="flex flex-wrap gap-2" role="group" aria-label="Point tool">
 					<Button variant={include ? 'default' : 'outline'} aria-pressed={include} disabled={locked} onclick={() => (include = true)}>Include point</Button>
 					<Button variant={include ? 'outline' : 'default'} aria-pressed={!include} disabled={!seeded || locked} onclick={() => (include = false)}>Exclude point</Button>
-					<Button variant="ghost" disabled={!framePoints.length || locked} onclick={undo}>Undo last point</Button>
+					<Button variant="ghost" disabled={!framePoints.length || locked || playing} onclick={undo}>Undo last point</Button>
 				</div>
 				<div class="flex flex-wrap gap-2">
 					<Button variant="outline" disabled={!seeded || locked} onclick={() => run('preview')}>Preview this frame</Button>
