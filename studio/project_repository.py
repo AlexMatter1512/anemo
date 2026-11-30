@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import psycopg
+from anemo_domain import fish_builder
 from anemo_domain.store import Problem as ProjectProblem
 from anemo_domain.store import database, init as initialize_database, job_view as public_job
 from psycopg.rows import DictRow
@@ -90,6 +91,9 @@ def project_detail(project_id: str) -> dict:
                FROM datasets WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
             (project_id,),
         ).fetchall()
+        builds = db.execute(
+            "SELECT * FROM fish_builds WHERE project_id=%s ORDER BY created_at DESC, id DESC", (project_id,),
+        ).fetchall()
         models = db.execute(
             """SELECT id, name, checkpoint, classes, parent_model_id, dataset_ids, metrics, created_at
                FROM models WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
@@ -110,7 +114,8 @@ def project_detail(project_id: str) -> dict:
             )})
     return {
         **project, "videos": videos, "models": [*BUILTIN_MODELS, *map(_project_model, models)],
-        "jobs": views, "runs": runs, "classes": classes, "datasets": datasets, "fish_builds": [],
+        "jobs": views, "runs": runs, "classes": classes, "datasets": datasets,
+        "fish_builds": [fish_builder.summary(build) for build in builds],
     }
 
 

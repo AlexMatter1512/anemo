@@ -192,7 +192,7 @@ def enqueue(db, build, kind, message, *, changed=None):
 
 def start(db, vid, name, settings):
     video = s.one(db, "videos", vid)
-    if video["status"] != "ready":
+    if video["status"] != "ready" or not video["media_key"]:
         raise s.Problem(409, "Video preparation must finish first")
     if settings.get("workflow") == "guided":
         from .fish_steps import draft

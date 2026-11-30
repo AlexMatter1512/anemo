@@ -24,7 +24,7 @@ def connection_string() -> str | None:
 
 
 def compute_connection(role: str, step: str) -> str | None:
-    if (role, step) in {("cpu", "import"), ("ml", "analysis"), ("ml", "track")}:
+    if (role, step) in {("cpu", "import"), ("cpu", "fish_motion"), ("ml", "analysis"), ("ml", "track")}:
         return connection_string()
     return None
 
@@ -154,6 +154,11 @@ def upload_import(out: Path, key: str, summary: dict, *, connection: str) -> Non
 
 def upload_analysis(out: Path, key: str, summary: dict, *, connection: str) -> None:
     upload_attempt(out, key, summary, (("results.json", "application/json"),), connection=connection)
+
+
+def upload_motion(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    files = (("timeline.json", "application/json"), ("intervals.json", "application/json"))
+    upload_attempt(out, key, summary, files, connection=connection)
 
 
 def upload_track(out: Path, key: str, summary: dict, *, connection: str) -> None:

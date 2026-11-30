@@ -29,6 +29,7 @@ AZURE_OUTPUTS = {
     "import": ("Uploading video artifacts", azure_storage.upload_import),
     "analysis": ("Publishing analysis results", azure_storage.upload_analysis),
     "track": ("Publishing tracking masks", azure_storage.upload_track),
+    "fish_motion": ("Publishing motion analysis", azure_storage.upload_motion),
 }
 
 
@@ -65,10 +66,17 @@ def run(role: str, request: Path) -> int:
             message = AZURE_OUTPUTS[step][0] if progress == 1 else message
             azure_storage.write_json(
                 progress_key,
-                {"progress": 0.9 * progress, "message": message, "status": "running", "step": step},
+                {"progress": 0.9 * progress, "message": message, "status": "running", "step": step,
+                 "attempt_key": key},
                 connection=connection,
                 overwrite=True,
             )
+            live_timeline = request.parent / "timeline.json"
+            if step == "fish_motion" and live_timeline.is_file():
+                azure_storage.write_json(
+                    f"{key}/live-timeline.json", json.loads(live_timeline.read_text()),
+                    connection=connection, overwrite=True,
+                )
         else:
             store.write_json(progress_key, {"progress": progress, "message": message, "status": "running", "step": step})
 

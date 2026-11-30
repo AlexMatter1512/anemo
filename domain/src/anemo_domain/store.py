@@ -22,6 +22,14 @@ DEFAULT_STUDIO_HOME = Path(__file__).resolve().parents[3] / ".studio"
 DEFAULT_DATABASE_URL = "postgresql://anemo:anemo@127.0.0.1:5432/anemo"
 
 
+class ArtifactUnavailable(RuntimeError):
+    pass
+
+
+class ArtifactMissing(FileNotFoundError):
+    pass
+
+
 def uid():
     return uuid4().hex
 
@@ -49,10 +57,25 @@ def artifact(key: str) -> Path:
 
 
 def read_json(key):
+    connection = azure_storage.connection_string()
+    if connection:
+        try:
+            return azure_storage.read_json(key, connection=connection)
+        except FileNotFoundError:
+            raise ArtifactMissing("The artifact does not exist.") from None
+        except (OSError, ValueError):
+            raise ArtifactUnavailable("Could not read the artifact from storage.") from None
     return json.loads(artifact(key).read_text())
 
 
 def write_json(key, value):
+    connection = azure_storage.connection_string()
+    if connection:
+        try:
+            azure_storage.write_json(key, value, connection=connection)
+        except (OSError, ValueError):
+            raise ArtifactUnavailable("Could not save the artifact to storage.") from None
+        return
     path = artifact(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{uid()}.tmp")

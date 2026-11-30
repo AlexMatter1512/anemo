@@ -10,18 +10,19 @@ import numpy as np
 
 from anemo_domain.store import MEGAFISH_ID, MEGAFISH_NAME
 
-from .media import Progress, read_indexed_frame
+from .indexed_media import IndexedMedia, as_indexed_media
+from .media import Progress
 
 _CHART_LIMIT = 1200
 _DETECTOR_INPUT_SIZE = 640
 
 
-def _motion_signal(media, frames, on_frame):
+def _motion_signal(read_frame, frames, on_frame):
     subtractor = cv2.createBackgroundSubtractorKNN(detectShadows=True)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     signal = np.zeros(len(frames))
     for index in range(len(frames)):
-        foreground = subtractor.apply(read_indexed_frame(media, index))
+        foreground = subtractor.apply(read_frame(index))
         if index:
             _, mask = cv2.threshold(foreground, 100, 255, cv2.THRESH_BINARY)
             mask = cv2.dilate(mask, kernel, iterations=2)
@@ -109,9 +110,9 @@ def _motion_points(frames, raw, smoothed=None):
              "smoothed": float(smoothed[i]) if smoothed is not None else None} for i in indices]
 
 
-def load_timeline(media: Path, settings: dict) -> tuple[list[dict], dict]:
+def load_timeline(media: Path | IndexedMedia, settings: dict) -> tuple[list[dict], dict]:
     """Read the indexed frames and initialize their analysis timeline."""
-    manifest = json.loads((media / "manifest.json").read_text(encoding="utf-8"))
+    manifest = as_indexed_media(media).read_manifest()
     frames = manifest["frames"]
     if not frames:
         raise ValueError("Video has no indexed frames.")
@@ -185,7 +186,7 @@ class MotionTimelineWriter:
 
 
 def measure_intervals(
-    media: Path, frames: list[dict], timeline: dict, writer: MotionTimelineWriter, report: Progress
+    media: Path | IndexedMedia, frames: list[dict], timeline: dict, writer: MotionTimelineWriter, report: Progress
 ) -> list[dict]:
     """Publish motion progress and rank the intervals across all indexed frames."""
     motion = timeline["motion"]
@@ -198,14 +199,14 @@ def measure_intervals(
         report(processed / len(frames), "Measuring total motion contour area")
 
     writer.publish()
-    signal = _motion_signal(media, frames, motion_progress)
+    signal = _motion_signal(as_indexed_media(media).read_frame, frames, motion_progress)
     edges = np.array([frame["time"] for frame in frames] + [timeline["duration"]])
     intervals, smoothed, thresholds = _rank_motion(signal, edges)
     motion.update(thresholds, processed_frames=len(frames), points=_motion_points(frames, signal, smoothed))
     return intervals
 
 
-def analyze_motion(media: Path, out: Path, settings: dict, report: Progress) -> dict:
+def analyze_motion(media: Path | IndexedMedia, out: Path, settings: dict, report: Progress) -> dict:
     """Write the live motion timeline and the final ranked intervals."""
     frames, timeline = load_timeline(media, settings)
     writer = MotionTimelineWriter(out, timeline)

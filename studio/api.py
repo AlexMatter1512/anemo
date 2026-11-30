@@ -4,6 +4,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+from anemo_domain.store import ArtifactMissing, ArtifactUnavailable
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,6 +14,7 @@ from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
 from routers.annotations import router as annotations_router
 from routers.datasets import router as datasets_router
+from routers.fish import router as fish_router
 from routers.jobs import router as jobs_router
 from routers.models import router as models_router
 from routers.projects import router as projects_router
@@ -51,6 +53,17 @@ async def project_problem(_request: Request, error: ProjectProblem) -> JSONRespo
     return JSONResponse({"detail": str(error)}, status_code=error.status)
 
 
+@app.exception_handler(ArtifactMissing)
+async def artifact_missing(_request: Request, error: ArtifactMissing) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status_code=404)
+
+
+@app.exception_handler(ArtifactUnavailable)
+async def storage_unavailable(_request: Request, error: ArtifactUnavailable) -> JSONResponse:
+    logging.getLogger(__name__).warning("Artifact operation failed operation=%s", _request.method)
+    return JSONResponse({"detail": str(error)}, status_code=503)
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -59,6 +72,7 @@ def health() -> dict[str, str]:
 app.include_router(projects_router)
 app.include_router(annotations_router)
 app.include_router(datasets_router)
+app.include_router(fish_router)
 app.include_router(jobs_router)
 app.include_router(models_router)
 app.include_router(runs_router)

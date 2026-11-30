@@ -3,6 +3,7 @@
 import json
 import logging
 
+from anemo_domain import fish_builder
 from psycopg.rows import DictRow
 
 from project_repository import database
@@ -10,7 +11,7 @@ from project_repository import database
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track"}
+SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion"}
 
 
 class JobConflict(Exception):
@@ -40,6 +41,8 @@ def cancel_job(job_id: str) -> DictRow | None:
         )
         if job["kind"] == "import":
             db.execute("UPDATE videos SET status='failed' WHERE id=%s", (job["video_id"],))
+        elif job["kind"] in fish_builder.JOB_STAGES:
+            fish_builder.job_status(db, job, "cancelled", "Build cancelled.")
 
     logger.info("Job cancellation queued job_id=%s generation=%s kind=%s", job_id, job["generation"], job["kind"])
     return cancelled
@@ -76,6 +79,10 @@ def retry_job(job_id: str) -> DictRow | None:
             )
             if not updated.rowcount:
                 raise JobConflict("The video or its annotations changed. Start tracking the current revision.")
+        elif job["kind"] in fish_builder.JOB_STAGES:
+            stage = fish_builder.JOB_STAGES[job["kind"]]
+            if not fish_builder.job_status(db, job, stage, "Retrying the build stage."):
+                raise JobConflict("This build has advanced past the selected job.")
 
     logger.info("Job retry queued job_id=%s generation=%s kind=%s", job_id, queued["generation"], job["kind"])
     return queued

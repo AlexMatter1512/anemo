@@ -21,9 +21,11 @@ def execute(spec: dict, out: Path, report: Progress) -> dict:
             raise FileNotFoundError("The uploaded video artifact was not found.")
         return prepare_video(source, out, report)
     if step == "fish_motion":
+        from .indexed_media import open_indexed_media
         from .motion import analyze_motion
 
-        return analyze_motion(artifact(params["media"]), out, params["settings"], report)
+        with open_indexed_media(params["media"]) as media:
+            return analyze_motion(media, out, params["settings"], report)
     if step == "export":
         from .datasets import export_dataset, load_dataset_sources
 
