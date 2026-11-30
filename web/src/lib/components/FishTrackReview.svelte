@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import Expand from '@lucide/svelte/icons/expand';
 	import GalleryHorizontalEnd from '@lucide/svelte/icons/gallery-horizontal-end';
 	import { api, clock, media, readable, type Label } from '#lib/domain.js';
@@ -7,8 +8,23 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { fishError, fishPath, trackPath, type FishBuildDetail, type FishTrack, type SaveFish, type SpeciesDecision, type TrackFrame } from './fish-workflow.js';
 
+	type ReviewTrack = FishTrack & {
+		draft_key?: string | null;
+		classification_origin?: string | null;
+		identification_job_id?: string | null;
+		identification_crops?: string[];
+		identification_candidates?: string[] | null;
+	};
+	type CropDraft = { evidence: string; ids: string[] };
+	type DecisionDraft = { evidence: string; value: SpeciesDecision };
+	type Drafts = {
+		crops: Record<string, CropDraft>;
+		speciesCrops: Record<string, CropDraft>;
+		decisions: Record<string, DecisionDraft>;
+	};
+
 	let { build, videoId, classes, busy, save, jumpToFrame }: {
-		build: FishBuildDetail;
+		build: Omit<FishBuildDetail, 'tracks'> & { tracks: ReviewTrack[]; track_edits_key?: string | null };
 		videoId: string;
 		classes: Label[];
 		busy: boolean;
@@ -17,9 +33,11 @@
 	} = $props();
 
 	let selectedId = $state('');
-	let cropChoices = $state<Record<string, string[]>>({});
+	let drafts = $state<Drafts>({ crops: {}, speciesCrops: {}, decisions: {} });
+	let draftsLoaded = $state(false);
+	let speciesCropLimits = $state<Record<string, number>>({});
 	let species = $state<Record<string, string>>({});
-	let decisions = $state<Record<string, SpeciesDecision>>({});
+	let approvalNames = $state<Record<string, { job: string | null; name: string }>>({});
 	let speciesCandidates = $state<string | null>(null);
 	let showFrames = $state(false);
 	let frameResponse = $state.raw<{ track: string; frames: TrackFrame[] } | null>(null);
@@ -38,17 +56,46 @@
 	let track = $derived(build.tracks.find((candidate) => candidate.id === selectedId) ?? build.tracks[0]);
 	let cropStage = $derived(build.status === 'crop_review');
 	let speciesStage = $derived(build.status === 'species_review');
-	let activeJobs = $derived(build.tracks.some((item) => ['queued', 'running'].includes(item.identification_status ?? '')));
-	let publishable = $derived(build.tracks.some((item) => item.decision === 'accepted' ||
-		(policy !== 'review' && item.decision === 'pending' && item.proposals.length && (policy === 'auto' || !item.uncertain))));
+	let activeJobs = $derived(build.tracks.some(identifying));
+	let autoLabels = $derived(policy === 'review' ? [] : build.tracks.filter((item) => item.decision === 'pending' &&
+		hasProposal(item) && (policy === 'auto' || !item.uncertain)));
+	let staleAutoLabels = $derived(autoLabels.some((item) => !matchesScoredCrops(item)));
+	let publishable = $derived(!staleAutoLabels && (autoLabels.length > 0 || build.tracks.some((item) => item.decision === 'accepted')));
 	let candidates = $derived(speciesCandidates ?? build.species_candidates?.join('\n') ?? '');
+	let requestedCandidates = $derived(candidates.split(/[\n,]/).map((name) => name.trim()).filter(Boolean));
+	let identifiable = $derived(build.tracks.filter(canIdentify));
 	let actualFrames = $derived(track?.frames ?? (frameResponse?.track === track?.id ? frameResponse?.frames : undefined) ?? []);
 	let observationIndex = $derived(Math.min(observationPosition, Math.max(0, actualFrames.length - 1)));
 	let observation = $derived(actualFrames[observationIndex]);
+	let moveIds = $derived(actualFrames.map((frame) => frame.observation_id));
+	let allMoveSelected = $derived(moveIds.length > 0 && sameChoices(moveIds, observationsToMove));
 	let currentCrops = $derived(track ? selectedCrops(track) : []);
 	let visibleCrops = $derived(track?.candidates.filter((crop, index) => index < cropLimit || currentCrops.includes(crop.id)) ?? []);
 	let pendingSpecies = $derived(build.tracks.filter((item) => item.needs_review));
+	let pendingCropChanges = $derived(speciesStage && pendingSpecies.some(hasCropChanges));
 	let eligibleTracks = $derived(build.tracks.filter((item) => item.decision === 'pending' || item.decision === 'accepted'));
+	let draftKey = $derived('anemo-fish-review/' + build.id);
+
+	onMount(() => {
+		try {
+			const saved: Partial<Drafts> | null = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null');
+			if (saved) drafts = { crops: saved.crops ?? {}, speciesCrops: saved.speciesCrops ?? {}, decisions: saved.decisions ?? {} };
+		} catch {
+			// Browsers can disable storage without disabling review.
+		}
+		draftsLoaded = true;
+	});
+
+	$effect(() => {
+		if (!draftsLoaded) return;
+		const hasDrafts = Object.values(drafts).some((entries) => Object.keys(entries).length > 0);
+		try {
+			if (hasDrafts) sessionStorage.setItem(draftKey, JSON.stringify(drafts));
+			else sessionStorage.removeItem(draftKey);
+		} catch {
+			// Browsers can disable storage without disabling review.
+		}
+	});
 
 	function selectTrack(id: string) {
 		selectedId = id;
@@ -76,15 +123,25 @@
 		return () => controller.abort();
 	});
 
-	function selectedCrops(item: FishTrack) {
-		const available = new Set(item.candidates.map((crop) => crop.id));
-		return (cropChoices[item.id] ?? item.selected).filter((id) => available.has(id));
+	function cropEvidence(item: ReviewTrack) {
+		return JSON.stringify([build.track_edits_key ?? null, item.selected, item.identification_job_id ?? null]);
 	}
 
-	function toggleCrop(item: FishTrack, id: string) {
+	function selectedCrops(item: ReviewTrack) {
+		const available = new Set(item.candidates.map((crop) => crop.id));
+		const draft = (speciesStage ? drafts.speciesCrops : drafts.crops)[item.id];
+		const saved = item.selected.filter((id) => available.has(id));
+		if (draft?.evidence !== cropEvidence(item) || !Array.isArray(draft.ids) || draft.ids.length > 3) return saved;
+		return draft.ids.every((id) => typeof id === 'string' && available.has(id)) ? draft.ids : saved;
+	}
+
+	function toggleCrop(item: ReviewTrack, id: string) {
+		const choices = speciesStage ? drafts.speciesCrops : drafts.crops;
 		const selected = selectedCrops(item);
-		if (selected.includes(id)) cropChoices[item.id] = selected.filter((value) => value !== id);
-		else if (selected.length < 3) cropChoices[item.id] = [...selected, id];
+		const next = selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id];
+		if (next.length > 3) return;
+		if (sameChoices(item.selected, next)) delete choices[item.id];
+		else choices[item.id] = { evidence: cropEvidence(item), ids: next };
 	}
 
 	function openFrame(frame: number) {
@@ -92,17 +149,61 @@
 		fullFrame = frame;
 	}
 
-	function identify(items: FishTrack[]) {
-		const names = candidates.split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
-		const selections = Object.fromEntries(items.filter((item) => selectedCrops(item).length).map((item) => [item.id, selectedCrops(item)]));
-		if (Object.keys(selections).length) {
-			void save('/identify', { selections, species_candidates: names.length ? names : null });
+	function sameChoices(first: string[], second: string[]) {
+		if (first.length !== second.length) return false;
+		const choices = new Set(second);
+		return first.every((id) => choices.has(id));
+	}
+
+	function identifying(item: ReviewTrack) {
+		return item.identification_status === 'queued' || item.identification_status === 'running';
+	}
+
+	function hasProposal(item: ReviewTrack) {
+		return item.identification_status === 'completed' && item.proposals.length > 0;
+	}
+
+	function matchesScoredCrops(item: ReviewTrack) {
+		return sameChoices(item.identification_crops ?? item.selected, selectedCrops(item));
+	}
+
+	function hasCropChanges(item: ReviewTrack) {
+		return !sameChoices(item.selected, selectedCrops(item));
+	}
+
+	function canIdentify(item: ReviewTrack) {
+		return item.decision === 'pending' && selectedCrops(item).length > 0 && !identifying(item) &&
+			(item.identification_status !== 'completed' || !matchesScoredCrops(item) ||
+			!sameChoices(item.identification_candidates ?? [], requestedCandidates));
+	}
+
+	async function identify(items: ReviewTrack[]) {
+		const selections = Object.fromEntries(items.filter(canIdentify).map((item) => [item.id, selectedCrops(item)]));
+		const ids = Object.keys(selections);
+		if (ids.length && await save('/identify', { selections, species_candidates: requestedCandidates.length ? requestedCandidates : null })) {
+			for (const id of ids) delete drafts.crops[id];
 		}
 	}
 
-	function saveLabel(item: FishTrack, action: 'approve' | 'manual', label?: string) {
-		const name = (label ?? species[item.id] ?? item.species ?? '').trim();
+	function approvalName(item: ReviewTrack) {
+		const draft = approvalNames[item.id];
+		return draft && draft.job === (item.identification_job_id ?? null) ? draft.name :
+			item.species ?? item.proposals[0]?.name ?? '';
+	}
+
+	function saveLabel(item: ReviewTrack, action: 'approve' | 'manual', label?: string) {
+		if (action === 'approve' && (!hasProposal(item) || !matchesScoredCrops(item))) return;
+		const name = (label ?? (action === 'approve' ? approvalName(item) : species[item.id] ?? item.species ?? '')).trim();
 		if (name) void save(trackPath(item.id) + '/decision', { action, species: name });
+	}
+
+	async function rescore(item: ReviewTrack) {
+		const selected = selectedCrops(item);
+		if (!selected.length || !hasCropChanges(item)) return;
+		if (await save('/crops', { selections: { [item.id]: selected } })) {
+			delete drafts.speciesCrops[item.id];
+			delete drafts.decisions[item.id];
+		}
 	}
 
 	function changeFrame(item: FishTrack, frame: TrackFrame) {
@@ -142,16 +243,29 @@
 		}
 	}
 
-	function review(item: FishTrack): SpeciesDecision {
-		return decisions[item.id] ?? (item.proposals[0] ? { decision: 'accepted', species: item.proposals[0].name } : { decision: 'unknown' });
+	function reviewEvidence(item: ReviewTrack) {
+		return item.draft_key ?? JSON.stringify(item.selected);
 	}
 
-	function confirmSpecies(event: SubmitEvent) {
+	function review(item: ReviewTrack): SpeciesDecision {
+		const draft = drafts.decisions[item.id];
+		if (draft?.evidence === reviewEvidence(item) && draft.value &&
+			['accepted', 'unknown', 'discarded'].includes(draft.value.decision) &&
+			(draft.value.species === undefined || typeof draft.value.species === 'string')) return draft.value;
+		return item.proposals[0] ? { decision: 'accepted', species: item.proposals[0].name } : { decision: 'unknown' };
+	}
+
+	function setReview(item: ReviewTrack, value: SpeciesDecision) {
+		drafts.decisions[item.id] = { evidence: reviewEvidence(item), value };
+	}
+
+	async function confirmSpecies(event: SubmitEvent) {
 		event.preventDefault();
-		void save('/species', { decisions: Object.fromEntries(pendingSpecies.map((item) => {
+		if (pendingCropChanges) return;
+		if (await save('/species', { decisions: Object.fromEntries(pendingSpecies.map((item) => {
 			const choice = review(item);
 			return [item.id, choice.decision === 'accepted' ? { ...choice, species: choice.species?.trim() } : choice];
-		})) });
+		})) })) drafts.decisions = {};
 	}
 </script>
 
@@ -168,6 +282,25 @@
 			</Button>
 		{/if}
 	</div>
+{/snippet}
+
+{#snippet cropCard(item: ReviewTrack, crop: FishTrack['candidates'][number], selected: string[], editable: boolean)}
+	{@const chosen = selected.includes(crop.id)}
+	<figure class={'overflow-hidden rounded-md border ' + (chosen ? 'border-ring ring-1 ring-ring' : '')}>
+		<img class="aspect-video w-full bg-slate-900 object-contain" src={crop.url} loading="lazy" alt={'Fish crop on frame ' + (crop.frame + 1)} />
+		<figcaption class="grid gap-1 p-2 text-xs">
+			<span>Frame {crop.frame + 1}{crop.partial ? ' · Partial' : ''}</span>
+			{#if crop.prediction}<span>{crop.prediction}</span>{/if}
+			{#if editable}
+				<label class="flex items-center gap-1.5">
+					<input type="checkbox" checked={chosen} disabled={busy || (!chosen && selected.length >= 3)}
+						onchange={() => toggleCrop(item, crop.id)} />
+					Use crop
+				</label>
+			{/if}
+			{@render frameActions(crop.frame)}
+		</figcaption>
+	</figure>
 {/snippet}
 
 <section class="fish-panel grid gap-4">
@@ -189,12 +322,44 @@
 		<form onsubmit={confirmSpecies} class="grid gap-4">
 			{#each pendingSpecies as item (item.id)}
 				{@const choice = review(item)}
+				{@const selected = selectedCrops(item)}
+				{@const limit = speciesCropLimits[item.id] ?? 8}
 				<fieldset class="grid gap-2 rounded-md border p-3" disabled={busy}>
 					<legend class="px-1 text-sm font-medium">Track {item.id}</legend>
+					{#if item.selected.length}
+						<div class="grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-label={'BioCLIP evidence for track ' + item.id}>
+							{#each item.candidates.filter((crop) => item.selected.includes(crop.id)) as crop (crop.id)}
+								{@render cropCard(item, crop, item.selected, false)}
+							{/each}
+						</div>
+					{/if}
+					{#if item.candidates.length}
+						<details class="rounded-md border p-3">
+							<summary class="cursor-pointer text-sm font-medium">Change crops and identify again</summary>
+							<div class="mt-2 grid gap-2">
+								<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4" role="group" aria-label={'Crop choices for track ' + item.id}>
+									{#each item.candidates.filter((crop, index) => index < limit || selected.includes(crop.id)) as crop (crop.id)}
+										{@render cropCard(item, crop, selected, true)}
+									{/each}
+								</div>
+								<div class="flex flex-wrap gap-2">
+									{#if item.candidates.length > limit}
+										<Button size="sm" variant="ghost" onclick={() => (speciesCropLimits[item.id] = limit + 8)}>Show more crops</Button>
+									{/if}
+									<Button size="sm" variant="outline" disabled={busy || !selected.length || !hasCropChanges(item)}
+										onclick={() => rescore(item)}>Re-identify this track</Button>
+									{#if hasCropChanges(item)}
+									<Button size="sm" variant="ghost" onclick={() => delete drafts.speciesCrops[item.id]}>Reset crop choices</Button>
+									{/if}
+								</div>
+							</div>
+						</details>
+					{/if}
 					{#if item.proposals.length}
 						<div class="flex flex-wrap gap-2">
 							{#each item.proposals as proposal (proposal.name)}
-								<Button size="sm" variant="outline" onclick={() => (decisions[item.id] = { decision: 'accepted', species: proposal.name })}>
+								<Button size="sm" variant="outline" aria-pressed={choice.decision === 'accepted' && choice.species === proposal.name}
+									onclick={() => setReview(item, { decision: 'accepted', species: proposal.name })}>
 									{proposal.name}
 								</Button>
 							{/each}
@@ -205,7 +370,7 @@
 							Decision
 							<select class="fish-field" value={choice.decision} onchange={(event) => {
 								const decision = event.currentTarget.value as SpeciesDecision['decision'];
-								decisions[item.id] = decision === 'accepted' ? { decision, species: item.proposals[0]?.name ?? '' } : { decision };
+								setReview(item, decision === 'accepted' ? { decision, species: item.proposals[0]?.name ?? '' } : { decision });
 							}}>
 								<option value="accepted">Accept label</option>
 								<option value="unknown">Unknown</option>
@@ -216,16 +381,17 @@
 							<label class="grid gap-1 text-sm">
 								Species name
 								<Input required maxlength={140} list="fish-track-classes" value={choice.species ?? ''}
-									oninput={(event) => (decisions[item.id] = { decision: 'accepted', species: event.currentTarget.value })} />
+									oninput={(event) => setReview(item, { decision: 'accepted', species: event.currentTarget.value })} />
 							</label>
 						{/if}
 					</div>
 				</fieldset>
 			{/each}
 			<div class="flex flex-wrap gap-2">
-				<Button type="submit" disabled={busy}>Confirm species decisions</Button>
+				<Button type="submit" disabled={busy || pendingCropChanges}>Confirm species decisions</Button>
 				<Button variant="outline" disabled={busy} onclick={() => save('/reopen-crops')}>Return to crop review</Button>
 			</div>
+			{#if pendingCropChanges}<p class="fish-quiet" role="status">Re-identify changed crops before confirming species decisions.</p>{/if}
 		</form>
 	{:else if track}
 		{#if mergeOpen && cropStage}
@@ -279,11 +445,15 @@
 									<div class="flex flex-wrap gap-1.5">
 										<Button variant="outline" size="sm" disabled={observationIndex === 0} onclick={() => (observationPosition = observationIndex - 1)}>Previous</Button>
 										<Button variant="outline" size="sm" disabled={observationIndex >= actualFrames.length - 1} onclick={() => (observationPosition = observationIndex + 1)}>Next</Button>
-										{#if cropStage && track.decision !== 'discarded'}
+										{#if cropStage && (track.decision === 'pending' || track.decision === 'accepted')}
 											<Button variant="outline" size="sm" disabled={busy} onclick={() => observation && track && changeFrame(track, observation)}>{observation.excluded ? 'Restore frame' : 'Exclude frame'}</Button>
-											{#if !observation.excluded}
-												<Button variant="outline" size="sm" aria-pressed={observationsToMove.includes(observation.observation_id)}
-													disabled={busy} onclick={() => observation && toggleMove(observation.observation_id)}>Select to move</Button>
+											<Button variant="outline" size="sm" aria-pressed={observationsToMove.includes(observation.observation_id)}
+												disabled={busy} onclick={() => observation && toggleMove(observation.observation_id)}>Select to move</Button>
+											{#if moveIds.length > 1}
+												<Button variant="ghost" size="sm" disabled={busy} aria-pressed={allMoveSelected}
+													onclick={() => (observationsToMove = allMoveSelected ? [] : moveIds.slice())}>
+													{allMoveSelected ? 'Deselect all observations' : 'Select all observations'}
+												</Button>
 											{/if}
 										{/if}
 									</div>
@@ -318,22 +488,7 @@
 						<h4 class="mb-2 text-sm font-medium">{cropStage && track.decision === 'pending' ? 'Choose up to three BioCLIP crops' : 'Track crops'}</h4>
 						<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
 							{#each visibleCrops as crop (crop.id)}
-								{@const chosen = currentCrops.includes(crop.id)}
-								<figure class={'overflow-hidden rounded-md border ' + (chosen ? 'border-ring ring-1 ring-ring' : '')}>
-									<img class="aspect-video w-full bg-slate-900 object-contain" src={crop.url} loading="lazy" alt={'Fish crop on frame ' + (crop.frame + 1)} />
-									<figcaption class="grid gap-1 p-2 text-xs">
-										<span>Frame {crop.frame + 1}{crop.partial ? ' · Partial' : ''}</span>
-										{#if crop.prediction}<span>{crop.prediction}</span>{/if}
-										{#if cropStage && track.decision === 'pending'}
-											<label class="flex items-center gap-1.5">
-											<input type="checkbox" checked={chosen} disabled={busy || (!chosen && currentCrops.length >= 3)}
-													onchange={() => track && toggleCrop(track, crop.id)} />
-												Use crop
-											</label>
-										{/if}
-										{@render frameActions(crop.frame)}
-									</figcaption>
-								</figure>
+								{@render cropCard(track, crop, currentCrops, cropStage && track.decision === 'pending')}
 							{/each}
 						</div>
 						{#if track.candidates.length > cropLimit}
@@ -352,23 +507,40 @@
 							</label>
 						</details>
 						<div class="flex flex-wrap gap-2">
-							<Button variant="outline" disabled={busy || !selectedCrops(track).length || ['queued','running'].includes(track.identification_status ?? '')}
-								onclick={() => track && identify([track])}>Identify with BioCLIP</Button>
-							<Button variant="outline" disabled={busy || !build.tracks.some((item) => item.decision === 'pending' && selectedCrops(item).length)}
-								onclick={() => identify(build.tracks.filter((item) => item.decision === 'pending'))}>Identify pending tracks</Button>
+							<Button variant="outline" disabled={busy || !canIdentify(track)} onclick={() => track && identify([track])}>
+								{track.identification_status === 'completed' ? 'Re-identify with BioCLIP' : 'Identify with BioCLIP'}
+							</Button>
+							<Button variant="outline" disabled={busy || !identifiable.length}
+								onclick={() => identify(identifiable)}>Identify pending tracks</Button>
 						</div>
 					{/if}
 					{#if track.identification_message}<p class="fish-quiet" role="status">{track.identification_message}</p>{/if}
 					{#if track.identification_error}<p class="text-sm text-destructive" role="alert">{track.identification_error}</p>{/if}
-					{#if track.proposals.length && track.decision !== 'discarded'}
+					{#if hasProposal(track) && (track.decision === 'pending' || track.classification_origin === 'bioclip_review')}
+						{@const matches = matchesScoredCrops(track)}
 						<div class="grid gap-2">
 							<h4 class="text-sm font-medium">BioCLIP proposals</h4>
 							{#each track.proposals as proposal (proposal.name)}
 								<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm">
 									<div>{proposal.name}{#if proposal.common_name}<span class="fish-quiet"> · {proposal.common_name}</span>{/if} <span class="fish-quiet">· {proposal.score.toPrecision(3)}</span></div>
-									<Button variant="outline" size="sm" disabled={busy} onclick={() => track && saveLabel(track, 'approve', proposal.name)}>Approve</Button>
+									<Button variant="outline" size="sm" disabled={busy || !matches} onclick={() => track && saveLabel(track, 'approve', proposal.name)}>Approve</Button>
 								</div>
 							{/each}
+							{#if !matches}
+								<p class="fish-quiet" role="status">Re-identify this track to score the selected crops before approving a species.</p>
+							{:else}
+								<div class="flex flex-wrap items-end gap-2">
+									<label class="grid min-w-36 flex-1 gap-1 text-sm">
+										Species to approve with BioCLIP evidence
+										<Input maxlength={140} list="fish-track-classes" disabled={busy} value={approvalName(track)}
+											oninput={(event) => {
+												if (track) approvalNames[track.id] = { job: track.identification_job_id ?? null, name: event.currentTarget.value };
+											}} />
+									</label>
+									<Button variant="outline" size="sm" disabled={busy || !approvalName(track).trim()}
+										onclick={() => track && saveLabel(track, 'approve')}>Approve species</Button>
+								</div>
+							{/if}
 						</div>
 					{/if}
 					{#if track.decision === 'discarded' || track.decision === 'unknown'}
@@ -402,6 +574,7 @@
 			<Button disabled={busy || activeJobs || !publishable} onclick={() => save('/publish', { species_review: policy })}>Publish dataset</Button>
 		</div>
 		{#if activeJobs}<p class="fish-quiet" role="status">Wait for active BioCLIP jobs before publishing.</p>{/if}
+		{#if staleAutoLabels}<p class="fish-quiet" role="status">Re-identify tracks with changed crop selections before using their proposals automatically.</p>{/if}
 	{/if}
 </section>
 
