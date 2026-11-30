@@ -1,6 +1,9 @@
 <script lang="ts">
+	import { LoaderCircle } from '@lucide/svelte';
+	import { untrack } from 'svelte';
 	import { classColor, media, type Box, type Manifest, type Video } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { VideoFrameCache } from './video-frame-cache.js';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	let {
@@ -15,18 +18,107 @@
 	let muted = $state(true);
 	let previewUnavailable = $state(false);
 	let previewAfterPause = $state(false);
+	let holdPreviewFrame = $state(false);
 	let playError = $state('');
-	let loadedFrame = $state<number>();
-	let failedFrame = $state<number>();
+	let stillLayer = $state<HTMLDivElement>();
+	let displayedObjectUrl: string | undefined;
+	let loadedFrame = $state<string>();
+	let failedFrame = $state<string>();
+	let loadingFrame = $state(false);
 	let frameRetry = $state(0);
+	const frameCache = new VideoFrameCache();
 
 	const mediaUrl = $derived(media(video.id));
 	const count = $derived(Math.max(1, manifest?.frames.length ?? video.frame_count ?? 1));
 	const current = $derived(manifest?.frames[frame]);
 	const width = $derived(manifest?.width || video.width || 16);
 	const height = $derived(manifest?.height || video.height || 9);
-	const showPreview = $derived(!previewUnavailable && (playing || (!manifest && previewAfterPause)));
-	const showBoxes = $derived(showPreview ? Boolean(manifest) && playing : loadedFrame === frame);
+	const frameUrl = $derived(urlAt(frame));
+	const needsStill = $derived(!playing && (manifest !== null || !previewAfterPause || previewUnavailable));
+	const showPreview = $derived(!previewUnavailable && (playing || holdPreviewFrame));
+	const showBoxes = $derived(showPreview ? Boolean(manifest) && playing : loadedFrame === frameUrl);
+
+	function urlAt(index: number) {
+		return `${mediaUrl}/frames/${manifest?.frames[index]?.index ?? index}`;
+	}
+
+	$effect(() => () => {
+		frameCache.clear();
+		if (displayedObjectUrl) URL.revokeObjectURL(displayedObjectUrl);
+	});
+
+	$effect(() => {
+		const layer = stillLayer;
+		if (!layer) return;
+		const url = frameUrl;
+		const position = frame;
+		void frameRetry;
+		if (!needsStill) {
+			frameCache.cancel();
+			loadingFrame = false;
+			failedFrame = undefined;
+			return;
+		}
+
+		const alreadyDisplayed = untrack(() => loadedFrame === url);
+		if (alreadyDisplayed) {
+			holdPreviewFrame = false;
+			loadingFrame = false;
+		}
+		const neighbors = [1, -1, 2, -2, 3]
+			.map((offset) => position + offset)
+			.filter((index) => index >= 0 && index < count)
+			.map(urlAt);
+		let stale = false;
+		let pendingObjectUrl: string | undefined;
+		failedFrame = undefined;
+		const timer = alreadyDisplayed ? undefined : setTimeout(() => (loadingFrame = true), 120);
+		const isCurrent = () => !stale && frameUrl === url && needsStill;
+
+		function releasePendingUrl() {
+			if (!pendingObjectUrl) return;
+			URL.revokeObjectURL(pendingObjectUrl);
+			pendingObjectUrl = undefined;
+		}
+
+		async function loadStill(layer: HTMLDivElement) {
+			try {
+				const blob = await frameCache.select(url, neighbors);
+				if (alreadyDisplayed || !isCurrent()) return;
+				const image = new Image();
+				image.alt = `Indexed video frame ${position + 1}`;
+				image.className = 'size-full object-contain';
+				pendingObjectUrl = URL.createObjectURL(blob);
+				image.src = pendingObjectUrl;
+				await image.decode();
+				if (!isCurrent()) return;
+
+				// Swap only once the next frame is ready to paint.
+				layer.replaceChildren(image);
+				if (displayedObjectUrl) URL.revokeObjectURL(displayedObjectUrl);
+				displayedObjectUrl = pendingObjectUrl;
+				pendingObjectUrl = undefined;
+				loadedFrame = url;
+				holdPreviewFrame = false;
+			} catch {
+				if (!alreadyDisplayed && isCurrent()) {
+					frameCache.forget(url);
+					failedFrame = url;
+				}
+			} finally {
+				clearTimeout(timer);
+				releasePendingUrl();
+				if (!stale) loadingFrame = false;
+			}
+		}
+
+		void loadStill(layer);
+		return () => {
+			stale = true;
+			clearTimeout(timer);
+			releasePendingUrl();
+		};
+	});
 
 	export function seek(index: number) {
 		preview?.pause();
@@ -79,8 +171,6 @@
 	}
 
 	function retryFrame() {
-		failedFrame = undefined;
-		loadedFrame = undefined;
 		frameRetry += 1;
 	}
 </script>
@@ -96,12 +186,15 @@
 				{muted}
 				class="absolute inset-0 size-full object-contain"
 				style:visibility={showPreview ? 'visible' : 'hidden'}
-				onplay={() => {
+				onplay={(event) => {
+					if (event.currentTarget.paused) return;
 					playing = true;
 					previewAfterPause = true;
-					loadedFrame = undefined;
+					holdPreviewFrame = true;
 				}}
-				onpause={() => (playing = false)}
+				onpause={(event) => {
+					if (event.currentTarget.paused) playing = false;
+				}}
 				onended={() => {
 					playing = false;
 					if (manifest) frame = count - 1;
@@ -112,37 +205,7 @@
 				}}
 				onerror={playbackError}
 			></video>
-			{#if !showPreview}
-				{#key `${frame}-${frameRetry}`}
-					{@const imageIndex = current?.index ?? frame}
-					<img
-						src={`${mediaUrl}/frames/${imageIndex}`}
-						alt={`Indexed video frame ${frame + 1}`}
-						class="absolute inset-0 size-full object-contain"
-						style:visibility={loadedFrame === frame ? 'visible' : 'hidden'}
-						onload={() => {
-							failedFrame = undefined;
-							loadedFrame = frame;
-						}}
-						onerror={() => {
-							loadedFrame = undefined;
-							failedFrame = frame;
-						}}
-					/>
-				{/key}
-				{#if loadedFrame !== frame}
-					<div class="absolute inset-0 grid place-items-center p-4 text-center text-sm text-slate-200">
-						{#if failedFrame === frame}
-							<div>
-								<p role="status">Frame {frame + 1} is unavailable.</p>
-								<Button variant="outline" size="sm" class="mt-2 text-foreground" onclick={retryFrame}>Retry frame</Button>
-							</div>
-						{:else}
-							<span role="status">Loading frame {frame + 1}…</span>
-						{/if}
-					</div>
-				{/if}
-			{/if}
+			<div bind:this={stillLayer} class="absolute inset-0" style:visibility={showPreview ? 'hidden' : 'visible'}></div>
 			{#if showBoxes}
 				{#each boxes as box, index (`${frame}:${index}`)}
 					{@const [left, top, right, bottom] = box.xyxy}
@@ -167,6 +230,12 @@
 		<Button size="sm" class="min-w-16" disabled={previewUnavailable} onclick={togglePlayback}>{playing ? 'Pause' : 'Play'}</Button>
 		<Button variant="outline" size="icon-sm" aria-label="Previous frame" disabled={frame <= 0} onclick={() => seek(frame - 1)}>←</Button>
 		<Button variant="outline" size="icon-sm" aria-label="Next frame" disabled={frame >= count - 1} onclick={() => seek(frame + 1)}>→</Button>
+		<span class="flex size-4 shrink-0 items-center justify-center text-muted-foreground" role="status">
+			{#if loadingFrame && needsStill}
+				<LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+				<span class="sr-only">Loading frame {frame + 1}…</span>
+			{/if}
+		</span>
 		<input
 			type="range"
 			min={0}
@@ -184,5 +253,11 @@
 		<span>Frame {frame + 1} / {count}</span>
 		{#if current}<span>{videoTimestamp(current.time)}</span>{/if}
 	</div>
+	{#if needsStill && failedFrame === frameUrl}
+		<div class="flex items-center gap-2 border-t px-4 py-2 text-sm text-muted-foreground">
+			<p role="status">Frame {frame + 1} is unavailable.</p>
+			<Button variant="outline" size="sm" onclick={retryFrame}>Retry frame</Button>
+		</div>
+	{/if}
 	{#if playError}<p role="status" class="border-t px-4 py-3 text-sm text-muted-foreground">{playError}</p>{/if}
 </section>
