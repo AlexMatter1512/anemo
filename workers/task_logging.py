@@ -1,24 +1,22 @@
-import asyncio
 import logging
-import os
-import socket
 import time
 from typing import Any
 
-from temporalio import workflow
-from temporalio.client import Client
+from temporalio import activity, workflow
 from temporalio.worker import (
+    ActivityInboundInterceptor,
+    ExecuteActivityInput,
     ExecuteWorkflowInput,
     Interceptor,
-    Worker,
     WorkflowInboundInterceptor,
     WorkflowInterceptorClassInput,
 )
 
-from workflows import ControlWorkerReady
 
-TASK_QUEUE = "studio-control"
-logger = logging.getLogger("anemo-control")
+class ActivityStartLogger(ActivityInboundInterceptor):
+    async def execute_activity(self, input: ExecuteActivityInput) -> Any:
+        activity.logger.info("Activity started activity_run_id=%s", activity.info().activity_run_id)
+        return await super().execute_activity(input)
 
 
 class WorkflowStartLogger(WorkflowInboundInterceptor):
@@ -28,29 +26,16 @@ class WorkflowStartLogger(WorkflowInboundInterceptor):
 
 
 class TaskLoggingInterceptor(Interceptor):
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        return ActivityStartLogger(next)
+
     def workflow_interceptor_class(
         self, input: WorkflowInterceptorClassInput
     ) -> type[WorkflowInboundInterceptor]:
         return WorkflowStartLogger
 
 
-async def main() -> None:
-    address = os.getenv("TEMPORAL_ADDRESS", "127.0.0.1:7233")
-    namespace = os.getenv("TEMPORAL_NAMESPACE", "default")
-    identity = f"anemo-control@{socket.gethostname()}:{os.getpid()}"
-    client = await Client.connect(address, namespace=namespace, identity=identity)
-    worker = Worker(
-        client,
-        task_queue=TASK_QUEUE,
-        workflows=[ControlWorkerReady],
-        interceptors=[TaskLoggingInterceptor()],
-    )
-
-    logger.info("Starting %s on %s (%s at %s)", identity, TASK_QUEUE, namespace, address)
-    await worker.run()
-
-
-if __name__ == "__main__":
+def configure_logging() -> None:
     formatter = logging.Formatter(
         "%(asctime)s.%(msecs)03dZ %(levelname)s %(name)s %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
@@ -59,7 +44,3 @@ if __name__ == "__main__":
     handler = logging.StreamHandler()
     handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=[handler])
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass

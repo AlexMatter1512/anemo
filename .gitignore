@@ -1,3 +1,4 @@
 assignment.md
 /.studio/
 .venv/
+__pycache__/
