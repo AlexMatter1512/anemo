@@ -4,7 +4,7 @@
 	import { videoTimestamp } from './video-timing.js';
 
 	let { motion, intervals, count, selected, frameTime, duration, seek, seekTime,
-		compact = false, frameBounds, timeBounds }: {
+		compact = false, completedDetectionId, frameBounds, timeBounds }: {
 		motion: MotionSignal;
 		intervals: MotionInterval[];
 		count: number;
@@ -14,6 +14,7 @@
 		seek: (frame: number) => void;
 		seekTime: (time: number) => void;
 		compact?: boolean;
+		completedDetectionId?: string;
 		frameBounds?: { first: number; last: number };
 		timeBounds?: { start: number; end: number };
 	} = $props();
@@ -23,8 +24,9 @@
 	const height = 152;
 	const padding = 8;
 	const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-	let showRaw = $state(true);
-	let logScale = $state(true);
+	// Each completed detection resets the display defaults. The checkboxes can override them.
+	let showRaw = $derived(!completedDetectionId);
+	let logScale = $derived(!completedDetectionId);
 	let totalTime = $derived(Math.max(duration, motion.points.at(-1)?.time ?? 0));
 	let firstFrame = $derived(frameBounds?.first ?? 0);
 	let lastFrame = $derived(frameBounds?.last ?? count - 1);
