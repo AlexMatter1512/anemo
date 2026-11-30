@@ -1,0 +1,58 @@
+# Use the existing Compose project so both files share one Postgres container.
+name: anemo-db
+
+services:
+  postgres:
+    extends:
+      file: db-compose.yaml
+      service: postgres
+
+  studio:
+    build:
+      context: .
+      dockerfile: studio/Dockerfile
+    env_file:
+      - path: ./studio/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://anemo@postgres:5432/anemo
+      PGPASSWORD: ${STUDIO_POSTGRES_PASSWORD:-anemo}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  temporal:
+    image: temporalio/temporal:1.10.1
+    command:
+      - server
+      - start-dev
+      - --ip
+      - 0.0.0.0
+      - --namespace
+      - ${TEMPORAL_NAMESPACE:-default}
+      - --db-filename
+      - /home/temporal/temporal.db
+    ports:
+      - "127.0.0.1:17233:7233"
+      - "127.0.0.1:18233:8233"
+    volumes:
+      - temporal-data:/home/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  temporal-data:
