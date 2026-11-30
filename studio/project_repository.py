@@ -217,6 +217,48 @@ def analysis_results_key(run_id: str) -> str:
     return f"{row['result_key']}/results.json"
 
 
+def _create_video_annotation(db: psycopg.Connection[DictRow], video_id: str) -> None:
+    db.execute(
+        "INSERT INTO annotations (video_id, revision, document) VALUES (%s, 0, %s)",
+        (video_id, json.dumps({"objects": [], "prompts": [], "reviews": []})),
+    )
+
+
+def add_project_video(project_id: str, source_project_id: str, video_id: str) -> tuple[DictRow, bool]:
+    if source_project_id == project_id:
+        raise ProjectProblem(422, "Choose a video from another project.")
+    with database(write=True) as db:
+        if db.execute("SELECT 1 FROM projects WHERE id=%s", (project_id,)).fetchone() is None:
+            raise ProjectProblem(404, "Project does not exist.")
+        source = db.execute(
+            "SELECT * FROM videos WHERE id=%s AND project_id=%s", (video_id, source_project_id),
+        ).fetchone()
+        if source is None:
+            raise ProjectProblem(404, "Video does not exist in the source project.")
+        if source["status"] != "ready" or not source["media_key"]:
+            raise ProjectProblem(409, "Video preparation must finish before it can be added to another project.")
+
+        # The repository write lock keeps concurrent adds of the same media idempotent.
+        existing = db.execute(
+            "SELECT * FROM videos WHERE project_id=%s AND media_key=%s LIMIT 1",
+            (project_id, source["media_key"]),
+        ).fetchone()
+        if existing is not None:
+            return existing, False
+
+        new_id = uuid4().hex
+        record = db.execute(
+            """INSERT INTO videos (id, project_id, name, source_key, source_hash, media_key,
+                                   status, width, height, frame_count, duration, created_at)
+               VALUES (%(id)s, %(project_id)s, %(name)s, %(source_key)s, %(source_hash)s, %(media_key)s,
+                       'ready', %(width)s, %(height)s, %(frame_count)s, %(duration)s, %(created_at)s)
+               RETURNING *""",
+            {**source, "id": new_id, "project_id": project_id, "created_at": datetime.now(UTC).isoformat()},
+        ).fetchone()
+        _create_video_annotation(db, new_id)
+        return record, True
+
+
 def create_video_import(project_id: str, video_id: str, name: str, source_key: str, source_hash: str) -> DictRow:
     created_at = datetime.now(UTC).isoformat()
     job_id = uuid4().hex
@@ -228,10 +270,7 @@ def create_video_import(project_id: str, video_id: str, name: str, source_key: s
             """,
             (video_id, project_id, name, source_key, source_hash, created_at),
         )
-        db.execute(
-            "INSERT INTO annotations (video_id, revision, document) VALUES (%s, 0, %s)",
-            (video_id, json.dumps({"objects": [], "prompts": [], "reviews": []})),
-        )
+        _create_video_annotation(db, video_id)
         db.execute(
             """
             INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at)

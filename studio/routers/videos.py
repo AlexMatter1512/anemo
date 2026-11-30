@@ -10,7 +10,7 @@ import psycopg
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from psycopg.rows import DictRow
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 import azure_storage
 import project_repository
@@ -37,6 +37,11 @@ class Video(BaseModel):
     error: str | None = None
 
 
+class ProjectVideoSource(BaseModel):
+    source_project_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    video_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
 @router.get("/api/projects/{project_id}/videos")
 def list_videos(project_id: str) -> list[Video]:
     try:
@@ -47,6 +52,22 @@ def list_videos(project_id: str) -> list[Video]:
     if records is None:
         raise HTTPException(404, "Project does not exist.")
     return [Video(**record) for record in records]
+
+
+@router.post("/api/projects/{project_id}/videos/from-project", status_code=201,
+             responses={200: {"model": Video, "description": "The video is already in this project."}})
+def add_project_video(project_id: str, body: ProjectVideoSource, response: Response) -> Video:
+    try:
+        record, created = project_repository.add_project_video(project_id, body.source_project_id, body.video_id)
+    except psycopg.Error:
+        logger.warning("Project video add failed project_id=%r source_video_id=%r", project_id, body.video_id)
+        raise HTTPException(503, "Could not add the video to this project.") from None
+    if created:
+        logger.info("Project video added project_id=%s video_id=%s source_video_id=%s",
+                    project_id, record["id"], body.video_id)
+    else:
+        response.status_code = 200
+    return Video(**record)
 
 
 def _ready_video(video_id: str) -> DictRow:
