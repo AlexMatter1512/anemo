@@ -305,7 +305,7 @@
 			{/if}
 			{#if build.tracks.length}
 				{#key build.id}
-					<FishTrackReview {build} videoId={video.id} classes={detail.classes} {busy} {save}
+					<FishTrackReview {build} classes={detail.classes} {busy} {save}
 						jumpToFrame={frameCount ? timeline?.revealFrame : undefined} />
 				{/key}
 			{/if}

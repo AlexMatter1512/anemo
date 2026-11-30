@@ -30,28 +30,28 @@ class TrackDecision(BaseModel):
         return self
 
 
-class FrameEdit(BaseModel, extra="forbid"):
+class ObservationSelection(BaseModel, extra="forbid"):
     revision: int = Field(ge=0)
-    action: Literal["drop", "restore_frame"]
-    track_id: str
-    observation_id: str
-
-
-class MoveFrames(BaseModel, extra="forbid"):
-    revision: int = Field(ge=0)
-    action: Literal["move"]
     track_id: str
     observation_id: str | None = None
     observation_ids: list[str] | None = Field(default=None, min_length=1)
-    target_track_id: str | None
 
     @model_validator(mode="after")
     def check_selection(self):
         if (self.observation_id is None) == (self.observation_ids is None):
-            raise ValueError("Choose the observations to move.")
+            raise ValueError("Choose the observations to edit.")
         if self.observation_ids and len(set(self.observation_ids)) != len(self.observation_ids):
             raise ValueError("Choose each observation once.")
         return self
+
+
+class FrameEdit(ObservationSelection):
+    action: Literal["drop", "restore_frame"]
+
+
+class MoveFrames(ObservationSelection):
+    action: Literal["move"]
+    target_track_id: str | None
 
 
 class MergeTracks(BaseModel, extra="forbid"):

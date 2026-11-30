@@ -164,18 +164,19 @@ def edit(data, decisions, *, action, track_ids=None, species=None, track_id=None
             decisions.pop(track_id, None)
     else:
         source = tracks[track_id]
-        obs = next((o for o in source["observations"]
-                    if observation_key(o["source_track_id"], o["frame"]) == observation_id), None)
-        if obs is None:
-            raise s.Problem(404, "This observation no longer belongs to the selected track.")
-        frame = obs["frame"]
+        ids = set(observation_ids or [observation_id])
+        observations = {observation_key(o["source_track_id"], o["frame"]): o["frame"]
+                        for o in source["observations"]}
+        if not ids <= observations.keys():
+            raise s.Problem(404, "An observation no longer belongs to the selected track.")
+        frames = {observations[oid] for oid in ids}
         if action == "drop":
-            excluded.add(frame)
+            excluded.update(frames)
         elif action == "restore_frame":
-            excluded.discard(frame)
+            excluded.difference_update(frames)
         else:
             raise ValueError("Unknown frame edit.")
-        touched = [tid for tid, t in tracks.items() if any(o["frame"] == frame for o in t["observations"])]
+        touched = [tid for tid, t in tracks.items() if any(o["frame"] in frames for o in t["observations"])]
 
     for tid, t in tracks.items():
         if tid in touched:
