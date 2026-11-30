@@ -39,8 +39,10 @@ def _render(media, index, box, *, pad=False):
 @router.get("/api/fish-builds/{build_id}/crops/{track_id}/{crop_id}.jpg")
 def candidate_crop(build_id: str, track_id: str, crop_id: str):
     build, video = _build_video(build_id)
-    track = fish_builder.find_track(build, track_id)
-    crop = next((crop for crop in track["candidates"] if crop["id"] == crop_id), None)
+    crop = next((
+        candidate for track in fish_builder.tracks(build) for candidate in track["candidates"]
+        if candidate.get("source_track_id", track["id"]) == track_id and candidate["id"] == crop_id
+    ), None)
     if crop is None:
         raise store.Problem(404, "This crop is not a candidate in this build.")
     return _render(video["media_key"], crop["frame"], crop["crop_box"])
