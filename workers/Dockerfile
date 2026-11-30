@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/astral-sh/uv:0.12.9 AS uv
+FROM docker.io/astral/uv:0.12.9 AS uv
 
 FROM python:3.12-slim-trixie AS base
 WORKDIR /app/workers
