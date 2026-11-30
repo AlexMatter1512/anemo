@@ -9,6 +9,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import IndexedVideoPlayer from './IndexedVideoPlayer.svelte';
 	import DetectionTimeline from './DetectionTimeline.svelte';
+	import { resourceStatusClass } from './resource-ui.js';
 
 	let { detail, video, refresh, href }: {
 		detail: Detail;
@@ -22,7 +23,7 @@
 		{ id: 'base', name: 'Base models' },
 		{ id: 'detection', name: 'Specialized detectors' }
 	] as const;
-	const selectStyle = 'h-9 w-full rounded-md border bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-sky-600 dark:bg-input/30';
+	const selectStyle = 'h-9 w-full rounded-md border bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring dark:bg-input/30';
 
 	let frame = $state(0);
 	let player = $state<{ seek: (index: number) => void }>();
@@ -134,12 +135,6 @@
 		}
 	}
 
-	function statusColor(status: string | null | undefined) {
-		if (status === 'ready' || status === 'completed') return 'bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200';
-		if (status === 'failed' || status === 'cancelled') return 'bg-destructive/10 text-destructive';
-		return 'bg-sky-50 text-sky-900 dark:bg-sky-950 dark:text-sky-100';
-	}
-
 	function runLabel(run: Run) {
 		const detector = models.find((entry) => entry.id === run.model_id);
 		const scope = detector?.parent_model_id ? (run.class_scope === 'all' ? 'All classes' : 'Dataset classes') : '';
@@ -160,7 +155,7 @@
 		{#if ready}
 			<Button href={href({ view: 'datasets', build: 'new', video: videoId })} variant="outline" size="sm">Create fish dataset</Button>
 		{/if}
-		<Badge variant="secondary" class={statusColor(video.status)}>{readable(video.status || 'unknown')}</Badge>
+		<Badge variant="secondary" class={resourceStatusClass(video.status ?? '')}>{readable(video.status || 'unknown')}</Badge>
 	</div>
 </div>
 
@@ -184,7 +179,7 @@
 				<Card.Root class="gap-4 py-4">
 					<Card.Header class="px-4 sm:px-5">
 						<Card.Title><h2>Analysis results</h2></Card.Title>
-						<Card.Action><Badge variant="secondary" class={statusColor(runStatus)}>{readable(runStatus || 'unknown')}</Badge></Card.Action>
+						<Card.Action><Badge variant="secondary" class={resourceStatusClass(runStatus ?? '')}>{readable(runStatus || 'unknown')}</Badge></Card.Action>
 					</Card.Header>
 					<Card.Content class="grid gap-3 px-4 text-sm sm:px-5">
 						<label class="grid gap-1.5">
@@ -246,9 +241,9 @@
 							{/if}
 							<label class="grid gap-2">
 								<span class="flex justify-between gap-2 font-medium">Confidence threshold <span class="tabular-nums text-muted-foreground">{Math.round(confidence * 100)}%</span></span>
-								<input type="range" min={0.01} max={1} step={0.01} bind:value={confidence} class="w-full accent-sky-600" aria-label="Confidence threshold" />
+								<input type="range" min={0.01} max={1} step={0.01} bind:value={confidence} class="w-full accent-primary dark:accent-sidebar-primary" aria-label="Confidence threshold" />
 							</label>
-							<Button type="submit" class="bg-sky-700 text-white hover:bg-sky-800 dark:bg-sky-200 dark:text-sky-950 dark:hover:bg-sky-100" disabled={submitting || !model}>
+							<Button type="submit" disabled={submitting || !model}>
 								{submitting ? 'Queuing…' : 'Run detector'}
 							</Button>
 							{#if analysisError}<p role="alert" class="text-destructive">{analysisError}</p>{/if}

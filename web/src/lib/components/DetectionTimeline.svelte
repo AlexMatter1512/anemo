@@ -18,6 +18,7 @@
 		$effect(() => {
 			const ctx = canvas.getContext('2d');
 			if (!ctx) return;
+			const palette = getComputedStyle(canvas);
 			const points = new Map<number, { total: number; distinct: number }>();
 			let maxCount = 1;
 			for (const result of results) {
@@ -30,7 +31,8 @@
 				maxCount = Math.max(maxCount, result.total);
 			}
 			ctx.clearRect(0, 0, width, height);
-			ctx.strokeStyle = '#94a3b851';
+			ctx.strokeStyle = palette.getPropertyValue('--chart-2');
+			ctx.globalAlpha = 0.25;
 			ctx.lineWidth = 1;
 			ctx.setLineDash([4, 5]);
 			for (const y of [8, 60, 112]) {
@@ -39,16 +41,17 @@
 				ctx.lineTo(width, y);
 				ctx.stroke();
 			}
+			ctx.globalAlpha = 1;
 			ctx.setLineDash([]);
 			ctx.lineWidth = 3;
-			for (const [metric, color] of [['total', '#159491'], ['distinct', '#438deb']] as const) {
+			for (const [metric, color] of [['total', '--chart-2'], ['distinct', '--chart-4']] as const) {
 				ctx.beginPath();
 				for (const [x, point] of points) {
 					const y = 112 - (point[metric] / maxCount) * 104;
 					if (points.size === 1) ctx.arc(Math.max(x, 3), y, 3, 0, Math.PI * 2);
 					else ctx.lineTo(x, y);
 				}
-				ctx.strokeStyle = color;
+				ctx.strokeStyle = palette.getPropertyValue(color);
 				ctx.stroke();
 			}
 		});
@@ -66,14 +69,14 @@
 	<Card.Header class="gap-2 px-4 sm:px-5">
 		<Card.Title><h2>Detection timeline</h2></Card.Title>
 		<div class="flex flex-wrap gap-4 text-xs text-muted-foreground" aria-label="Timeline legend">
-			<span class="inline-flex items-center gap-1.5"><i class="h-0.5 w-3 bg-[#159491]" aria-hidden="true"></i> Objects</span>
-			<span class="inline-flex items-center gap-1.5"><i class="h-0.5 w-3 bg-[#438deb]" aria-hidden="true"></i> Classes</span>
+			<span class="inline-flex items-center gap-1.5"><i class="h-0.5 w-3 bg-chart-2" aria-hidden="true"></i> Objects</span>
+			<span class="inline-flex items-center gap-1.5"><i class="h-0.5 w-3 bg-chart-4" aria-hidden="true"></i> Classes</span>
 		</div>
 	</Card.Header>
 	<Card.Content class="px-4 sm:px-5">
 		<button
 			type="button"
-			class="relative block w-full cursor-crosshair rounded border-0 focus-visible:ring-2 focus-visible:ring-sky-600"
+			class="relative block w-full cursor-crosshair rounded border-0 focus-visible:ring-2 focus-visible:ring-ring"
 			aria-label="Seek using the detection timeline. Use the frame slider for keyboard navigation."
 			onclick={selectAt}
 		>

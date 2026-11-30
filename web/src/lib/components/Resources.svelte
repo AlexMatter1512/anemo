@@ -91,12 +91,12 @@
 				<ul class="divide-y border-t">
 					{#each builds as build (build.id)}
 						<li class="flex items-center gap-1 px-3 sm:gap-2 sm:px-4">
-							<a href={href({view: 'datasets', build: build.id})} class="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 hover:bg-sky-50/70 dark:hover:bg-sky-950/30">
+							<a href={href({view: 'datasets', build: build.id})} class="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-3 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
 								<div class="min-w-0">
 									<p class="truncate text-sm font-medium">{build.name}</p>
 									<p class="truncate text-xs text-muted-foreground">{detail.videos.find((video) => video.id === build.video_id)?.name ?? 'Source video'}</p>
 								</div>
-								<span class="flex shrink-0 items-center gap-2">{@render status(build.status)} <ArrowUpRightIcon class="hidden size-4 text-sky-700 sm:block dark:text-sky-300" /></span>
+								<span class="flex shrink-0 items-center gap-2">{@render status(build.status)} <ArrowUpRightIcon class="hidden size-4 text-primary sm:block dark:text-sidebar-primary" /></span>
 							</a>
 							<Button
 								variant="ghost"
@@ -147,7 +147,7 @@
 								{@const sources = (dataset.dataset_ids ?? []).map((id) => detail.datasets.find((item) => item.id === id)?.name ?? 'Deleted dataset')}
 								<Table.Row>
 									<Table.Cell class="pl-5 sm:pl-6">
-										<button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onclick={() => (expanded = open ? null : dataset.id)} class="flex items-center gap-1.5 rounded p-1 text-left text-sm font-medium hover:text-sky-700 focus-visible:ring-2 focus-visible:ring-sky-500 dark:hover:text-sky-300">
+									<button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onclick={() => (expanded = open ? null : dataset.id)} class="flex items-center gap-1.5 rounded p-1 text-left text-sm font-medium hover:text-primary focus-visible:ring-2 focus-visible:ring-ring dark:hover:text-foreground">
 											<ChevronRightIcon class={['size-4 shrink-0 transition-transform', open && 'rotate-90']} />
 											<span>
 												{dataset.name}
@@ -185,7 +185,7 @@
 				</div>
 			{:else}
 				<div class="grid justify-items-center gap-2 border-t p-9 text-center">
-					<DatabaseIcon class="mb-1 size-6 text-sky-700 dark:text-sky-300" />
+				<DatabaseIcon class="mb-1 size-6 text-primary dark:text-sidebar-primary" />
 					<h3 class="text-sm font-medium">No published datasets</h3>
 					<Button href={href({view: 'videos'})} variant="outline" size="sm" class="mt-2">Open video library</Button>
 				</div>
@@ -203,12 +203,12 @@
 							<h2 class="mb-3 text-sm font-medium">{group.name}</h2>
 								<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 									{#each entries as model (model.id)}
-										<button type="button" onclick={() => (selectedModel = model)} class="grid min-w-0 gap-2 rounded-lg border bg-background p-4 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/60 focus-visible:ring-2 focus-visible:ring-sky-500 dark:hover:border-sky-800 dark:hover:bg-sky-950/35">
-											<span class="flex size-8 items-center justify-center rounded-md bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300"><BoxesIcon class="size-4" /></span>
+									<button type="button" onclick={() => (selectedModel = model)} class="grid min-w-0 gap-2 rounded-lg border bg-background p-4 text-left transition-colors hover:border-ring/40 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+										<span class="flex size-8 items-center justify-center rounded-md bg-accent text-accent-foreground"><BoxesIcon class="size-4" /></span>
 											<strong class="break-words text-sm font-semibold">{model.name}</strong>
 											<span class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
 												<span>{model.origin === 'imported' ? 'Imported · ' : ''}{model.classes.length} {model.classes.length === 1 ? 'class' : 'classes'}</span>
-												<ArrowUpRightIcon class="size-4 shrink-0 text-sky-700 dark:text-sky-300" />
+											<ArrowUpRightIcon class="size-4 shrink-0 text-primary dark:text-sidebar-primary" />
 											</span>
 										</button>
 									{/each}
@@ -219,7 +219,7 @@
 			</div>
 		{:else}
 			<div class="grid justify-items-center gap-2 p-9 text-center">
-				<BoxesIcon class="mb-1 size-6 text-sky-700 dark:text-sky-300" />
+				<BoxesIcon class="mb-1 size-6 text-primary dark:text-sidebar-primary" />
 				<h2 class="text-sm font-medium">No detectors available</h2>
 				<p class="text-sm text-muted-foreground">Imported and fine-tuned detectors appear here.</p>
 			</div>
@@ -231,7 +231,7 @@
 			<ul class="divide-y">
 				{#each jobs as job (job.id)}
 					<li class="flex flex-wrap items-start gap-3 px-5 py-4 sm:flex-nowrap sm:px-6">
-						<span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300"><WorkflowIcon class="size-4" /></span>
+						<span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground"><WorkflowIcon class="size-4" /></span>
 						<div class="grid min-w-36 flex-1 gap-1">
 							<p class="text-sm font-medium">{jobLabel(job)}</p>
 							<p class="text-xs text-muted-foreground">
@@ -241,10 +241,10 @@
 							{#if job.message}<p class="text-sm text-muted-foreground">{job.message}</p>{/if}
 							{#if job.error}<p class="text-sm text-destructive">{job.error}</p>{/if}
 							{#if job.build_id}
-								<a href={href({view: 'datasets', build: job.build_id})} class="w-fit text-sm text-sky-700 hover:underline dark:text-sky-300">Open dataset build</a>
+								<a href={href({view: 'datasets', build: job.build_id})} class="w-fit text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">Open dataset build</a>
 							{/if}
 							{#if job.status === 'running'}
-								<Progress value={job.progress} max={1} aria-label={`${jobLabel(job)} progress`} class="mt-1 max-w-64 [&_[data-slot=progress-indicator]]:bg-sky-500" />
+								<Progress value={job.progress} max={1} aria-label={`${jobLabel(job)} progress`} class="mt-1 max-w-64 dark:[&_[data-slot=progress-indicator]]:bg-sidebar-primary" />
 							{/if}
 						</div>
 						<div class="flex shrink-0 items-center gap-2">
@@ -260,7 +260,7 @@
 			</ul>
 		{:else}
 			<div class="grid justify-items-center gap-2 p-9 text-center">
-				<WorkflowIcon class="mb-1 size-6 text-sky-700 dark:text-sky-300" />
+				<WorkflowIcon class="mb-1 size-6 text-primary dark:text-sidebar-primary" />
 				<h2 class="text-sm font-medium">No jobs yet</h2>
 				<p class="text-sm text-muted-foreground">Video imports, analysis, and training appear here.</p>
 			</div>

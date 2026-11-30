@@ -208,7 +208,7 @@
 				{/if}
 				<label class="grid gap-1 text-sm">
 					Frame {frame + 1} of {frameCount}
-					<input type="range" class="w-full accent-sky-600" min={bounds.first} max={bounds.last}
+					<input type="range" class="w-full accent-primary dark:accent-sidebar-primary" min={bounds.first} max={bounds.last}
 						value={frame} oninput={(event) => (selected = event.currentTarget.valueAsNumber)} />
 				</label>
 				<div class="flex gap-2">
@@ -224,12 +224,12 @@
 				</div>
 				<div class="flex flex-wrap gap-2">
 					<Button variant="outline" disabled={!seeded || locked} onclick={() => run('preview')}>Preview this frame</Button>
-					<Button class="fish-primary" disabled={!seeded || locked} onclick={() => run('propagate')}>Track selected range</Button>
+					<Button disabled={!seeded || locked} onclick={() => run('propagate')}>Track selected range</Button>
 				</div>
 				{#if runningId && tracking}
 					<div class="grid gap-1">
 						<p class="fish-quiet" role="status">{tracking.job.message || 'Tracking fish'}</p>
-						<Progress max={1} value={tracking.job.progress} aria-label="SAM tracking progress" class="[&_[data-slot=progress-indicator]]:bg-sky-600" />
+						<Progress max={1} value={tracking.job.progress} aria-label="SAM tracking progress" />
 						<div><Button size="sm" variant="outline" disabled={busy} onclick={cancel}>Cancel tracking</Button></div>
 					</div>
 				{/if}
@@ -248,7 +248,7 @@
 	{/if}
 	{#if error}<p class="text-sm text-destructive" role="alert">{error}</p>{/if}
 	<div class="flex flex-wrap gap-2">
-		<Button class="fish-primary" disabled={locked || !completedId || !observed || tracking?.mode !== 'propagate'} onclick={add}>Add track</Button>
+		<Button disabled={locked || !completedId || !observed || tracking?.mode !== 'propagate'} onclick={add}>Add track</Button>
 		<Button variant="outline" disabled={locked} onclick={onClose}>Close</Button>
 	</div>
 </section>

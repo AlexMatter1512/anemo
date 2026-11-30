@@ -137,7 +137,7 @@
 				<legend class="px-1 text-sm font-medium">{form.type === 'merge' ? 'Datasets to merge' : 'Labeled datasets'}</legend>
 				{#each detail.datasets as dataset (dataset.id)}
 					<label class="flex items-start gap-2 text-sm">
-						<input type="checkbox" value={dataset.id} bind:group={selected} class="mt-0.5 size-4 accent-sky-600" />
+						<input type="checkbox" value={dataset.id} bind:group={selected} class="mt-0.5 size-4 accent-primary dark:accent-sidebar-primary" />
 						<span>
 							{dataset.name} <span class="text-muted-foreground">· {frameCount(dataset.frame_count)}</span>
 							{#if form.type === 'train' && detail.fish_builds?.some((build) => build.dataset_id === dataset.id && build.status === 'needs_footage')}

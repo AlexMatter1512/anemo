@@ -196,7 +196,7 @@
 				</fieldset>
 			{/each}
 			<div class="flex flex-wrap gap-2">
-				<Button type="submit" class="fish-primary" disabled={busy}>Confirm species decisions</Button>
+				<Button type="submit" disabled={busy}>Confirm species decisions</Button>
 				<Button variant="outline" disabled={busy} onclick={() => save('/reopen-crops')}>Return to crop review</Button>
 			</div>
 		</form>
@@ -216,7 +216,7 @@
 					Species label
 					<Input bind:value={mergeName} list="fish-track-classes" maxlength={140} placeholder="Keep the existing label if compatible" />
 				</label>
-				<div><Button type="submit" size="sm" class="fish-primary" disabled={busy || mergeIds.length < 2}>Apply merge</Button></div>
+				<div><Button type="submit" size="sm" disabled={busy || mergeIds.length < 2}>Apply merge</Button></div>
 			</form>
 		{/if}
 		<div class="grid gap-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,3fr)]">
@@ -261,7 +261,7 @@
 							</div>
 							<label class="grid gap-1 text-sm">
 								Observation {observationIndex + 1} of {actualFrames.length}
-								<input type="range" class="w-full accent-sky-600" min="0" max={actualFrames.length - 1} value={observationIndex}
+								<input type="range" class="w-full accent-primary dark:accent-sidebar-primary" min="0" max={actualFrames.length - 1} value={observationIndex}
 									oninput={(event) => (observationPosition = event.currentTarget.valueAsNumber)} />
 							</label>
 							{#if cropStage && observationsToMove.length}
@@ -289,7 +289,7 @@
 						<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
 							{#each visibleCrops as crop (crop.id)}
 								{@const chosen = currentCrops.includes(crop.id)}
-								<figure class={'overflow-hidden rounded-md border ' + (chosen ? 'border-sky-500 ring-1 ring-sky-500' : '')}>
+								<figure class={'overflow-hidden rounded-md border ' + (chosen ? 'border-ring ring-1 ring-ring' : '')}>
 									<img class="aspect-video w-full bg-slate-900 object-contain" src={crop.url} loading="lazy" alt={'Fish crop on frame ' + (crop.frame + 1)} />
 									<figcaption class="grid gap-1 p-2 text-xs">
 										<span>Frame {crop.frame + 1}{crop.partial ? ' · Partial' : ''}</span>
@@ -368,7 +368,7 @@
 					<option value="auto">Accept leading proposals</option>
 				</select>
 			</label>
-			<Button class="fish-primary" disabled={busy || activeJobs || !publishable} onclick={() => save('/publish', { species_review: policy })}>Publish dataset</Button>
+			<Button disabled={busy || activeJobs || !publishable} onclick={() => save('/publish', { species_review: policy })}>Publish dataset</Button>
 		</div>
 		{#if activeJobs}<p class="fish-quiet" role="status">Wait for active BioCLIP jobs before publishing.</p>{/if}
 	{/if}

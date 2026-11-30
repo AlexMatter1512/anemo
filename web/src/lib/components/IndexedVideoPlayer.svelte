@@ -175,7 +175,7 @@
 			disabled={count < 2}
 			aria-label="Seek to frame"
 			aria-valuetext={`Frame ${frame + 1} of ${count}`}
-			class="min-w-24 flex-1 accent-sky-600"
+			class="min-w-24 flex-1 accent-primary dark:accent-sidebar-primary"
 			oninput={(event) => seek(event.currentTarget.valueAsNumber)}
 		/>
 		<Button variant="ghost" size="sm" disabled={previewUnavailable} onclick={() => (muted = !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>

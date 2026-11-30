@@ -61,7 +61,7 @@
 								<figure>
 									<button
 										type="button"
-										class="block w-full overflow-hidden rounded-md border bg-muted focus-visible:ring-2 focus-visible:ring-sky-500"
+										class="block w-full overflow-hidden rounded-md border bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 										aria-label={`Open full frame ${sample.frame + 1}`}
 										onclick={() => openFrame(sample)}
 									>

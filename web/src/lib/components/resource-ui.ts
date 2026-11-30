@@ -13,11 +13,11 @@ export const modelGroups = [
 
 export const resourceStatusClass = (status: string) => {
 	if (['completed', 'ready'].includes(status)) {
-		return 'bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200';
+		return 'bg-primary text-primary-foreground';
 	}
-	if (status === 'failed') return 'bg-destructive/10 text-destructive';
+	if (status === 'failed' || status === 'cancelled') return 'bg-destructive/10 text-destructive';
 	if (['running', 'processing', 'detecting', 'classifying', 'measuring_motion'].includes(status)) {
-		return 'bg-sky-50 text-sky-800 dark:bg-sky-950 dark:text-sky-200';
+		return 'border-primary/25 bg-accent text-accent-foreground';
 	}
 	return 'bg-muted text-muted-foreground';
 };

@@ -107,7 +107,7 @@
 				{/key}
 				<label class="grid gap-1 text-sm">
 					Frame position
-					<input type="range" min="0" max={count - 1} class="w-full accent-sky-600" value={selected}
+					<input type="range" min="0" max={count - 1} class="w-full accent-primary dark:accent-sidebar-primary" value={selected}
 						oninput={(event) => seek(event.currentTarget.valueAsNumber)} />
 				</label>
 				<div class="flex flex-wrap items-center gap-2">
@@ -122,9 +122,9 @@
 			{#if bars.length}
 				<div>
 					<h3 class="mb-2 text-sm font-medium">Motion signal</h3>
-					<div class="flex h-20 items-end gap-px overflow-hidden rounded-md border bg-sky-50 px-1 dark:bg-sky-950/40" role="img" aria-label="Motion intensity over the video">
+					<div class="flex h-20 items-end gap-px overflow-hidden rounded-md border bg-muted px-1" role="img" aria-label="Motion intensity over the video">
 						{#each bars as bar (bar.frame)}
-							<span class="flex-1 bg-sky-600/70 dark:bg-sky-400/80" style:height={bar.height + '%'}></span>
+							<span class="flex-1 bg-chart-2" style:height={bar.height + '%'}></span>
 						{/each}
 					</div>
 				</div>

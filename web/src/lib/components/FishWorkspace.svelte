@@ -172,7 +172,7 @@
 					</select>
 				</label>
 				{#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
-				<div><Button type="submit" class="fish-primary" disabled={busy || !draftName.trim()}>{busy ? 'Creating…' : 'Create draft'}</Button></div>
+				<div><Button type="submit" disabled={busy || !draftName.trim()}>{busy ? 'Creating…' : 'Create draft'}</Button></div>
 			</form>
 		{:else}
 			<section class="fish-panel grid max-w-xl gap-3">
@@ -197,7 +197,7 @@
 				<h1 class="text-2xl font-semibold tracking-tight">{build.name}</h1>
 				<p class="fish-quiet">{video.name || 'Untitled video'}</p>
 			</div>
-			<Badge variant="secondary" class="bg-sky-100 px-3 py-1 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-200">
+			<Badge variant="secondary" class="px-3 py-1 text-sm">
 				{motionSetup ? 'Dataset setup' : stageNames[build.status] ?? readable(build.status)}
 			</Badge>
 		</header>
@@ -211,7 +211,7 @@
 		{#if isWorking || job?.error || build.status === 'failed' || build.status === 'cancelled'}
 			<section class="fish-panel grid gap-2" aria-label="Build status">
 				<p role="status">{job?.message || build.message || stageNames[build.status]}</p>
-				{#if isWorking && job}<Progress aria-label="Job progress" max={1} value={job.progress} class="[&_[data-slot=progress-indicator]]:bg-sky-600" />{/if}
+				{#if isWorking && job}<Progress aria-label="Job progress" max={1} value={job.progress} />{/if}
 				{#if job?.error}<p class="text-sm text-destructive">{job.error}</p>{/if}
 			</section>
 		{/if}
@@ -220,7 +220,7 @@
 				<h2 class="font-semibold">Analyze motion</h2>
 				<p class="fish-quiet">Rank the busiest parts of this video to choose where to look for fish.</p>
 				<div class="flex flex-wrap gap-2">
-					<Button class="fish-primary" disabled={busy} onclick={() => save('/motion')}>Analyze motion</Button>
+					<Button disabled={busy} onclick={() => save('/motion')}>Analyze motion</Button>
 					<Button variant="outline" disabled={busy} onclick={() => save('/motion', { skip: true })}>Skip motion analysis</Button>
 				</div>
 			</section>
@@ -236,7 +236,7 @@
 							<p class="fish-quiet mt-1">Search a frame range or mark a fish for SAM 2 to follow.</p>
 						</div>
 						<div class="flex flex-wrap gap-2">
-							<Button class="fish-primary" disabled={busy || !frameCount} onclick={startDetection}>Run fish detection</Button>
+							<Button disabled={busy || !frameCount} onclick={startDetection}>Run fish detection</Button>
 							<Button variant="outline" disabled={busy || !frameCount} onclick={() => (mode = 'sam')}>Add track manually</Button>
 							{#if build.motion_state === 'skipped'}
 								<Button variant="ghost" disabled={busy} onclick={() => save('/motion')}>Analyze motion</Button>
@@ -267,7 +267,7 @@
 								{/if}
 							</div>
 							<div class="flex gap-2">
-								<Button type="submit" class="fish-primary" disabled={busy || !bounds || !confidence || (sample && !fps)}>Start detection</Button>
+								<Button type="submit" disabled={busy || !bounds || !confidence || (sample && !fps)}>Start detection</Button>
 								<Button variant="outline" disabled={busy} onclick={() => (mode = null)}>Close</Button>
 							</div>
 						</form>

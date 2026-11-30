@@ -179,7 +179,7 @@
 									<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word font-medium">
 										<a
 											href={`${resolve('/')}?project=${encodeURIComponent(project.id)}`}
-											class="rounded-sm text-sky-800 underline-offset-4 hover:underline focus-visible:outline-2 dark:text-sky-200"
+											class="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring dark:text-sidebar-primary"
 										>{project.name}</a>
 									</Table.Cell>
 									<Table.Cell class="px-4 py-3 text-right text-muted-foreground">

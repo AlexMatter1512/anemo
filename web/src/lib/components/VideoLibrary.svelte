@@ -22,8 +22,8 @@
 	const addedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 	const statusName = { processing: 'Processing', ready: 'Ready', failed: 'Failed', unknown: 'Unknown' };
 	const statusColor = {
-		processing: 'bg-sky-50 text-sky-800 dark:bg-sky-950 dark:text-sky-200',
-		ready: 'bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200',
+		processing: 'bg-accent text-accent-foreground',
+		ready: 'bg-primary text-primary-foreground',
 		failed: 'bg-destructive/10 text-destructive',
 		unknown: 'bg-muted text-muted-foreground'
 	};
@@ -195,7 +195,7 @@
 		<h2 id="import-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">
 			{dragging ? 'Drop your video' : 'Import a video'}
 		</h2>
-		<p class="mt-2 max-w-56 text-sm leading-relaxed text-[#dbeaf3] sm:max-w-none">
+		<p class="mt-2 max-w-56 text-sm leading-relaxed sm:max-w-none">
 			Drop a video here or choose one to add to this project.
 		</p>
 		<input
@@ -206,14 +206,14 @@
 			hidden
 		/>
 		<Button
-			class="mt-5 px-4 hover:bg-[#d7edfd] focus-visible:ring-primary/60"
+			class="mt-5 px-4"
 			disabled={uploadingName !== null}
 			onclick={() => fileInput.click()}
 		>
 			<Upload aria-hidden="true" />
 			{uploadingName === null ? 'Upload video' : 'Uploading…'}
 		</Button>
-		<div role="status" class="text-sm text-[#dbeaf3] wrap-break-word">
+		<div role="status" class="text-sm wrap-break-word">
 			{#if uploadingName !== null}<p class="mt-3">Uploading {uploadingName}</p>{/if}
 		</div>
 	</div>
@@ -319,20 +319,22 @@
 
 <style>
 	.import-hero {
-		background: linear-gradient(115deg, #20394c 10%, #2f516b 70%, #3d6280);
-		color: #f0f8ff;
+		background: linear-gradient(115deg, var(--accent) 45%, color-mix(in oklab, var(--accent) 82%, var(--primary)));
+		color: var(--accent-foreground);
 	}
 
 	.dragging {
-		outline: 2px solid #9ecdf0;
+		outline: 2px solid var(--ring);
 		outline-offset: 3px;
 	}
 
 	.hero-art {
+		--grid-color: color-mix(in oklab, var(--accent-foreground) 12%, transparent);
+		--film-outline: color-mix(in oklab, var(--accent-foreground) 34%, transparent);
 		position: absolute;
 		inset: 0 0 0 auto;
 		width: 43%;
-		background-image: linear-gradient(#bddff71f 1px, transparent 1px), linear-gradient(90deg, #bddff71f 1px, transparent 1px);
+		background-image: linear-gradient(var(--grid-color) 1px, transparent 1px), linear-gradient(90deg, var(--grid-color) 1px, transparent 1px);
 		background-size: 24px 24px;
 		mask-image: linear-gradient(90deg, transparent, #000 28%);
 		pointer-events: none;
@@ -342,10 +344,10 @@
 		position: absolute;
 		width: 56%;
 		height: 58%;
-		border: 1px solid #b3daff7a;
+		border: 1px solid var(--film-outline);
 		border-radius: 8px;
-		background: #76a9d366;
-		box-shadow: 6px 8px 0 #15283852;
+		background: color-mix(in oklab, var(--accent) 76%, var(--primary));
+		box-shadow: 6px 8px 0 color-mix(in oklab, var(--accent-foreground) 12%, transparent);
 	}
 
 	.film::before,
@@ -354,21 +356,28 @@
 		inset-inline: 7%;
 		height: 7%;
 		border-radius: 2px;
-		background: repeating-linear-gradient(90deg, #c4e3fc8c 0 9%, transparent 9% 15%);
+		background: repeating-linear-gradient(90deg, var(--film-outline) 0 9%, transparent 9% 15%);
 		content: '';
 	}
 
 	.film::before { top: 6%; }
 	.film::after { bottom: 6%; }
 	.film-back { left: 31%; top: 20%; transform: rotate(9deg); }
-	.film-front { left: 21%; top: 23%; transform: rotate(-9deg); background: #6693b0; }
+	.film-front {
+		left: 21%;
+		top: 23%;
+		transform: rotate(-9deg);
+		background: color-mix(in oklab, var(--accent) 62%, var(--primary));
+	}
 
 	.film-front > span {
 		position: absolute;
 		inset: 19% 8%;
-		border: 1px solid #c4e3fc4d;
+		border: 1px solid var(--film-outline);
 		border-radius: 3px;
-		background: linear-gradient(145deg, #b4dffc54, #2a4e69);
+		background: linear-gradient(145deg,
+			color-mix(in oklab, var(--accent) 80%, var(--primary)),
+			color-mix(in oklab, var(--primary) 75%, var(--accent-foreground)));
 	}
 
 	@media (max-width: 639px) {
