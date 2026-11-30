@@ -1,14 +1,19 @@
 <script lang="ts">
-	import { api, clock, readable, type Label } from '#lib/domain.js';
+	import Expand from '@lucide/svelte/icons/expand';
+	import GalleryHorizontalEnd from '@lucide/svelte/icons/gallery-horizontal-end';
+	import { api, clock, media, readable, type Label } from '#lib/domain.js';
+	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { fishError, fishPath, trackPath, type FishBuildDetail, type FishTrack, type SaveFish, type SpeciesDecision, type TrackFrame } from './fish-workflow.js';
 
-	let { build, classes, busy, save }: {
+	let { build, videoId, classes, busy, save, jumpToFrame }: {
 		build: FishBuildDetail;
+		videoId: string;
 		classes: Label[];
 		busy: boolean;
 		save: SaveFish;
+		jumpToFrame?: (frame: number) => void;
 	} = $props();
 
 	let selectedId = $state('');
@@ -27,6 +32,8 @@
 	let mergeName = $state('');
 	let cropLimit = $state(8);
 	let policy = $state<'review' | 'auto_confident' | 'auto'>('review');
+	let fullFrame = $state<number | null>(null);
+	let fullFrameError = $state(false);
 
 	let track = $derived(build.tracks.find((candidate) => candidate.id === selectedId) ?? build.tracks[0]);
 	let cropStage = $derived(build.status === 'crop_review');
@@ -78,6 +85,11 @@
 		const selected = selectedCrops(item);
 		if (selected.includes(id)) cropChoices[item.id] = selected.filter((value) => value !== id);
 		else if (selected.length < 3) cropChoices[item.id] = [...selected, id];
+	}
+
+	function openFrame(frame: number) {
+		fullFrameError = false;
+		fullFrame = frame;
 	}
 
 	function identify(items: FishTrack[]) {
@@ -142,6 +154,21 @@
 		})) });
 	}
 </script>
+
+{#snippet frameActions(frame: number)}
+	<div class="flex flex-wrap gap-1">
+		<Button variant="ghost" size="icon-sm" aria-haspopup="dialog" aria-label={'Open full frame ' + (frame + 1)}
+			title={'Open full frame ' + (frame + 1)} onclick={() => openFrame(frame)}>
+			<Expand aria-hidden="true" />
+		</Button>
+		{#if jumpToFrame}
+			<Button variant="ghost" size="icon-sm" aria-label={'Show frame ' + (frame + 1) + ' in timeline'}
+				title={'Show frame ' + (frame + 1) + ' in timeline'} onclick={() => jumpToFrame?.(frame)}>
+				<GalleryHorizontalEnd aria-hidden="true" />
+			</Button>
+		{/if}
+	</div>
+{/snippet}
 
 <section class="fish-panel grid gap-4">
 	<header class="flex flex-wrap items-start justify-between gap-3">
@@ -245,7 +272,10 @@
 							<div class="flex flex-wrap items-start gap-3">
 								<img class="h-28 w-40 rounded bg-slate-900 object-contain" src={observation.url} alt={'Track crop from frame ' + (observation.frame + 1)} />
 								<div class="grid gap-2">
-									<p class="text-sm font-medium">Frame {observation.frame + 1} · {clock(observation.time)}{observation.excluded ? ' · Excluded' : ''}</p>
+									<div class="flex flex-wrap items-center gap-2">
+										<p class="text-sm font-medium">Frame {observation.frame + 1} · {clock(observation.time)}{observation.excluded ? ' · Excluded' : ''}</p>
+										{@render frameActions(observation.frame)}
+									</div>
 									<div class="flex flex-wrap gap-1.5">
 										<Button variant="outline" size="sm" disabled={observationIndex === 0} onclick={() => (observationPosition = observationIndex - 1)}>Previous</Button>
 										<Button variant="outline" size="sm" disabled={observationIndex >= actualFrames.length - 1} onclick={() => (observationPosition = observationIndex + 1)}>Next</Button>
@@ -301,6 +331,7 @@
 												Use crop
 											</label>
 										{/if}
+										{@render frameActions(crop.frame)}
 									</figcaption>
 								</figure>
 							{/each}
@@ -373,3 +404,15 @@
 		{#if activeJobs}<p class="fish-quiet" role="status">Wait for active BioCLIP jobs before publishing.</p>{/if}
 	{/if}
 </section>
+
+{#if fullFrame !== null}
+	<ResourceDialog title={'Full frame ' + (fullFrame + 1)} close={() => (fullFrame = null)} wide>
+		{#if fullFrameError}
+			<p class="text-sm text-destructive" role="alert">Could not load the full source frame.</p>
+		{:else}
+			<img class="mx-auto max-h-[64vh] max-w-full rounded-md object-contain"
+				src={media(videoId) + '/frames/' + fullFrame} alt={'Full source image for frame ' + (fullFrame + 1)}
+				onerror={() => (fullFrameError = true)} />
+		{/if}
+	</ResourceDialog>
+{/if}

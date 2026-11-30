@@ -32,6 +32,7 @@
 	let customName = $state<string | null>(null);
 	let draftName = $derived(customName ?? (source ? (source.name || 'Video').replace(/\.[^.]+$/, '').slice(0, 100) + ' · fish' : ''));
 	let data = $state.raw<FishBuildDetail | null>(null);
+	let timeline = $state<ReturnType<typeof FishTimelineReview>>();
 	let loadError = $state('');
 	let error = $state('');
 	let busy = $state(false);
@@ -226,7 +227,7 @@
 			</section>
 		{:else}
 			{#key build.id}
-				<FishTimelineReview {build} {video} />
+				<FishTimelineReview bind:this={timeline} {build} {video} />
 			{/key}
 			{#if editable}
 				<section class="fish-panel grid gap-3">
@@ -304,7 +305,8 @@
 			{/if}
 			{#if build.tracks.length}
 				{#key build.id}
-					<FishTrackReview {build} classes={detail.classes} {busy} {save} />
+					<FishTrackReview {build} videoId={video.id} classes={detail.classes} {busy} {save}
+						jumpToFrame={frameCount ? timeline?.revealFrame : undefined} />
 				{/key}
 			{/if}
 		{/if}

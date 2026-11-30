@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { api, clock, media, type Video } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { fishError, fishPath, type ExactFrame, type FishBuildDetail, type Timeline } from './fish-workflow.js';
@@ -10,6 +11,7 @@
 	let exactError = $state('');
 	let imageFailedAt = $state(-1);
 	let selected = $state(0);
+	let inspector = $state<HTMLDivElement>();
 	let count = $derived(video.frame_count ?? 0);
 	let position = $derived(exact?.frame === selected ? exact.result : null);
 	let boxes = $derived(position ? [...position.boxes, ...position.added_boxes] : []);
@@ -65,6 +67,13 @@
 	function seek(value: number) {
 		if (Number.isFinite(value)) selected = Math.min(Math.max(0, Math.round(value)), Math.max(0, count - 1));
 	}
+
+	export async function revealFrame(frame: number) {
+		seek(frame);
+		await tick();
+		inspector?.focus({ preventScroll: true });
+		inspector?.scrollIntoView({ block: 'center' });
+	}
 </script>
 
 <section class="fish-panel grid gap-4">
@@ -83,7 +92,8 @@
 
 	<div class="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
 		{#if count}
-			<div class="grid content-start gap-2">
+			<div bind:this={inspector} role="region" aria-label={'Timeline frame ' + (selected + 1)} tabindex="-1"
+				class="grid content-start gap-2 rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
 				{#key selected}
 					<div class="relative overflow-hidden rounded-lg border bg-slate-950">
 						{#if imageFailedAt === selected}
