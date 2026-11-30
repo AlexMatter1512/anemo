@@ -5,13 +5,14 @@ import json
 import logging
 import os
 from datetime import timedelta
+from uuid import UUID
 
 import psycopg
 from psycopg.rows import DictRow
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
-from temporalio.service import RPCError
+from temporalio.service import RPCError, RPCStatusCode
 
 from project_repository import database
 
@@ -33,7 +34,14 @@ def _pending_jobs() -> list[DictRow]:
         ).fetchall()
 
 
-def _acknowledge(job_id: str, generation: int) -> bool:
+def _pending_cancellations() -> list[DictRow]:
+    with database() as db:
+        return db.execute(
+            "SELECT workflow_id, delivery_id FROM cancellations ORDER BY workflow_id LIMIT 32"
+        ).fetchall()
+
+
+def _acknowledge(job_id: str, generation: int, workflow_id: str) -> bool:
     with database(write=True) as db:
         updated = db.execute(
             """
@@ -42,7 +50,37 @@ def _acknowledge(job_id: str, generation: int) -> bool:
             """,
             (job_id, generation),
         )
-        return updated.rowcount == 1
+        if updated.rowcount:
+            return True
+        job = db.execute("SELECT generation, status FROM jobs WHERE id=%s", (job_id,)).fetchone()
+        if job is None or job["generation"] != generation or job["status"] == "cancelled":
+            # The first cancellation may have arrived while start_workflow was in flight.
+            db.execute(
+                """
+                INSERT INTO cancellations (workflow_id) VALUES (%s)
+                ON CONFLICT (workflow_id) DO UPDATE SET delivery_id=gen_random_uuid()
+                """,
+                (workflow_id,),
+            )
+        return False
+
+
+def _acknowledge_cancellation(workflow_id: str, delivery_id: UUID) -> None:
+    with database(write=True) as db:
+        db.execute("DELETE FROM cancellations WHERE workflow_id=%s AND delivery_id=%s", (workflow_id, delivery_id))
+
+
+async def _dispatch_cancellation(client: Client, cancellation: DictRow) -> None:
+    workflow_id = cancellation["workflow_id"]
+    outcome = "sent"
+    try:
+        await client.get_workflow_handle(workflow_id).cancel(rpc_timeout=timedelta(seconds=5))
+    except RPCError as error:
+        if error.status != RPCStatusCode.NOT_FOUND:
+            raise
+        outcome = "not_found"
+    await asyncio.to_thread(_acknowledge_cancellation, workflow_id, cancellation["delivery_id"])
+    log.info("Job cancellation dispatched workflow_id=%s outcome=%s", workflow_id, outcome)
 
 
 async def _dispatch_job(client: Client, job: DictRow) -> None:
@@ -65,7 +103,7 @@ async def _dispatch_job(client: Client, job: DictRow) -> None:
     except WorkflowAlreadyStartedError:
         outcome = "already_started"
 
-    acknowledged = await asyncio.to_thread(_acknowledge, job_id, generation)
+    acknowledged = await asyncio.to_thread(_acknowledge, job_id, generation, workflow_id)
     log.info(
         "Job dispatch processed job_id=%s generation=%s kind=%s workflow_id=%s outcome=%s acknowledged=%s",
         job_id, generation, kind, workflow_id, outcome, acknowledged,
@@ -81,10 +119,13 @@ async def dispatch_loop() -> None:
         delay = 0.4
         try:
             pending = await asyncio.to_thread(_pending_jobs)
-            if pending:
+            cancellations = await asyncio.to_thread(_pending_cancellations)
+            if pending or cancellations:
                 if client is None:
                     async with asyncio.timeout(5):
                         client = await Client.connect(address, namespace=namespace)
+                for cancellation in cancellations:
+                    await _dispatch_cancellation(client, cancellation)
                 for job in pending:
                     await _dispatch_job(client, job)
         except psycopg.Error as error:

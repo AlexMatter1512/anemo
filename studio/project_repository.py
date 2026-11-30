@@ -70,6 +70,8 @@ def initialize_database() -> None:
             CREATE INDEX IF NOT EXISTS videos_by_project ON videos (project_id, created_at DESC NULLS LAST, id DESC);
             CREATE INDEX IF NOT EXISTS import_jobs_by_video ON jobs (video_id, created_at DESC NULLS LAST, id DESC)
                 WHERE kind = 'import';
+            CREATE TABLE IF NOT EXISTS cancellations (workflow_id TEXT PRIMARY KEY);
+            ALTER TABLE cancellations ADD COLUMN IF NOT EXISTS delivery_id UUID NOT NULL DEFAULT gen_random_uuid();
             """
         )
 
