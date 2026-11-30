@@ -32,6 +32,65 @@ services:
       timeout: 3s
       retries: 15
 
+  worker-control:
+    build:
+      context: .
+      dockerfile: workers/Dockerfile
+      target: control
+    env_file:
+      - path: ./studio/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://anemo@postgres:5432/anemo
+      PGPASSWORD: ${STUDIO_POSTGRES_PASSWORD:-anemo}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    init: true
+    stop_signal: SIGINT
+
+  worker-cpu:
+    build:
+      context: .
+      dockerfile: workers/Dockerfile
+      target: cpu
+    env_file:
+      - path: ./studio/.env
+        required: false
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+    depends_on:
+      temporal:
+        condition: service_healthy
+    init: true
+    stop_signal: SIGINT
+
+  # Docker Desktop on Apple Silicon cannot pass the GPU through to Linux containers.
+  # Run the ML worker on macOS with STUDIO_DEVICE=mps to use the Apple GPU.
+  # worker-ml:
+  #   build:
+  #     context: .
+  #     dockerfile: workers/Dockerfile
+  #     target: ml
+  #   env_file:
+  #     - path: ./studio/.env
+  #       required: false
+  #   environment:
+  #     TEMPORAL_ADDRESS: temporal:7233
+  #     TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+  #   volumes:
+  #     - ml-model-cache:/model-cache
+  #   depends_on:
+  #     temporal:
+  #       condition: service_healthy
+  #   init: true
+  #   stop_signal: SIGINT
+
   temporal:
     image: temporalio/temporal:1.10.1
     command:
@@ -56,3 +115,4 @@ services:
 
 volumes:
   temporal-data:
+  # ml-model-cache:
