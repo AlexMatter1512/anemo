@@ -129,7 +129,8 @@ def detail(build):
             "agreement": prediction.get("agree", 0),
             "uncertain": bool(prediction) and uncertain(prediction, selected),
             "needs_review": needs_review, "draft_key": draft_key,
-            "species": decision.get("species"), "decision": decision.get("decision", "pending"),
+            "species": decision.get("species") or decision.get("restore_species"),
+            "decision": decision.get("decision", "pending"),
             "source": decision.get("source"),
             "classification_origin": ("bioclip_review" if decision.get("identification_job_id") and decision.get("source") == "human"
                                       else "manual" if kept is not None else decision.get("source")),
@@ -203,6 +204,9 @@ def require_review(db, bid, revision, *stages):
 
 def save_track_decision(db, bid, tid, *, revision, action, species, kept_frames):
     """Resolve or restore one track while keeping the crop checkpoint open."""
+    if action == "discard":
+        discard_tracks(db, bid, revision, [tid])
+        return
     build = require_review(db, bid, revision, "crop_review")
     data = s.read_json(build["tracks_key"])
     track = next((t for t in data["tracks"] if t["id"] == tid), None)
@@ -211,32 +215,71 @@ def save_track_decision(db, bid, tid, *, revision, action, species, kept_frames)
     decisions = json.loads(build["decisions"])
     selections = json.loads(build["selections"])
     sources = json.loads(build["crop_sources"])
+    prior = decisions.get(tid, {})
     if action == "approve":
         identification.approve(db, bid, tid, species, decisions)
     elif action == "restore":
-        prior = decisions.pop(tid, {})
-        if not prior.get("identification_job_id"):
+        decisions.pop(tid, None)
+        if prior.get("restore_species"):
+            # Keep the human label independently of the identification job retired on discard.
+            decisions[tid] = {"decision": "accepted", "source": "human", "species": prior["restore_species"],
+                              "kept_frames": prior["kept_frames"]}
+            selections[tid] = []
+            sources[tid] = "human"
+        elif not prior.get("identification_job_id"):
             selections.pop(tid, None)
             sources.pop(tid, None)
     else:
+        observed = {obs["frame"] for obs in track["observations"]}
+        frames = set(prior.get("kept_frames", observed)) if kept_frames is None else set(kept_frames)
+        if kept_frames is not None and (not frames or len(frames) != len(kept_frames) or not frames <= observed):
+            raise s.Problem(422, "Keep at least one distinct observed frame from this track.")
+        decisions[tid] = {"decision": "accepted", "source": "human", "species": species,
+                          "kept_frames": sorted(frames)}
+        selections[tid] = []
+        sources[tid] = "human"
+    _save_track_review(db, bid, data, decisions, selections, sources)
+
+
+def discard_tracks(db, bid, revision, track_ids):
+    build = require_review(db, bid, revision, "crop_review")
+    data = s.read_json(build["tracks_key"])
+    tracks = {track["id"]: track for track in data["tracks"]}
+    if not track_ids or len(set(track_ids)) != len(track_ids):
+        raise s.Problem(422, "Choose distinct tracks to discard.")
+    if not set(track_ids) <= tracks.keys():
+        raise s.Problem(404, "One of the selected tracks no longer exists.")
+
+    decisions = json.loads(build["decisions"])
+    selections = json.loads(build["selections"])
+    sources = json.loads(build["crop_sources"])
+    active_ids = [tid for tid in track_ids if decisions.get(tid, {}).get("decision") != "discarded"]
+    if not active_ids:
+        return
+    for tid in active_ids:
+        prior = decisions.get(tid, {})
         choice = {"decision": "discarded", "source": "human"}
-        if action == "manual":
-            observed = {obs["frame"] for obs in track["observations"]}
-            frames = (set(decisions.get(tid, {}).get("kept_frames", observed)) if kept_frames is None
-                      else set(kept_frames))
-            if kept_frames is not None and (not frames or len(frames) != len(kept_frames) or not frames <= observed):
-                raise s.Problem(422, "Keep at least one distinct observed frame from this track.")
-            choice = {"decision": "accepted", "source": "human", "species": species,
-                      "kept_frames": sorted(frames)}
+        if prior.get("decision") == "accepted" and prior.get("source") == "human" and prior.get("species"):
+            kept_frames = prior.get("kept_frames")
+            if kept_frames is None:
+                kept_frames = sorted({obs["frame"] for obs in tracks[tid]["observations"]})
+            choice.update(restore_species=prior["species"], kept_frames=kept_frames)
         decisions[tid] = choice
         selections[tid] = []
         sources[tid] = "human"
+    _save_track_review(db, bid, data, decisions, selections, sources)
+
+
+def _save_track_review(db, bid, data, decisions, selections, sources):
     identification.invalidate(db, bid, data, decisions, selections)
     db.execute("UPDATE fish_builds SET decisions=%s,selections=%s,crop_sources=%s,job_id=NULL,revision=revision+1 WHERE id=%s",
                (json.dumps(decisions), json.dumps(selections), json.dumps(sources), bid))
 
 
 def edit_tracks(db, bid, revision, **change):
+    if change["action"] == "discard":
+        discard_tracks(db, bid, revision, change["track_ids"])
+        return
     build = require_review(db, bid, revision, "crop_review")
     data = review_geometry(build, db)
     decisions = json.loads(build["decisions"])

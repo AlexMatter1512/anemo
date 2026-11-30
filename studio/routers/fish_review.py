@@ -61,12 +61,18 @@ class MergeTracks(BaseModel, extra="forbid"):
     species: Name | None = None
 
 
+class DiscardTracks(BaseModel, extra="forbid"):
+    revision: int = Field(ge=0)
+    action: Literal["discard"]
+    track_ids: list[str] = Field(min_length=1)
+
+
 class ReviewRevision(BaseModel):
     revision: int = Field(ge=0)
 
 
 @router.post("/api/fish-builds/{build_id}/track-edits")
-def edit_tracks(build_id: str, body: Annotated[FrameEdit | MoveFrames | MergeTracks, Field(discriminator="action")]):
+def edit_tracks(build_id: str, body: Annotated[FrameEdit | MoveFrames | MergeTracks | DiscardTracks, Field(discriminator="action")]):
     with store.database(write=True) as db:
         builder.edit_tracks(db, build_id, **body.model_dump())
         build = store.one(db, "fish_builds", build_id)

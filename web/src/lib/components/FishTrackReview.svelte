@@ -3,6 +3,8 @@
 	import Expand from '@lucide/svelte/icons/expand';
 	import GalleryHorizontalEnd from '@lucide/svelte/icons/gallery-horizontal-end';
 	import ImageIcon from '@lucide/svelte/icons/image';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import X from '@lucide/svelte/icons/x';
 	import { api, clock, readable, type Label } from '#lib/domain.js';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -49,15 +51,22 @@
 	let frameError = $state('');
 	let frameRetry = $state(0);
 	let selectedObservations = $state<string[]>([]);
+	let showDropped = $state(false);
+	let showDiscarded = $state(false);
 	let moveTarget = $state('');
-	let mergeOpen = $state(false);
-	let mergeIds = $state<string[]>([]);
+	let selectedTrackIds = $state<string[]>([]);
 	let mergeName = $state('');
 	let policy = $state<'review' | 'auto_confident' | 'auto'>('review');
 	let enlargedCrop = $state<CropImage | null>(null);
 	let cropError = $state(false);
 
-	let track = $derived(build.tracks.find((candidate) => candidate.id === selectedId) ?? build.tracks[0]);
+	let foundTracks = $derived(build.tracks.filter((item) => item.decision !== 'discarded'));
+	let foundTrackById = $derived(new Map(foundTracks.map((item) => [item.id, item])));
+	let selectedTracks = $derived(selectedTrackIds.map((id) => foundTrackById.get(id)).filter((item) => item !== undefined));
+	let canMergeTracks = $derived(selectedTracks.length > 1 && selectedTracks.every((item) =>
+		item.decision === 'pending' || item.decision === 'accepted'));
+	let discardedTracks = $derived(build.tracks.filter((item) => item.decision === 'discarded'));
+	let track = $derived(build.tracks.find((candidate) => candidate.id === selectedId) ?? foundTracks[0]);
 	let cropStage = $derived(build.status === 'crop_review');
 	let speciesStage = $derived(build.status === 'species_review');
 	let activeJobs = $derived(build.tracks.some(identifying));
@@ -77,11 +86,12 @@
 	let loadedFrames = $derived(track?.frames ?? (frameResponse?.track === track?.id && frameResponse?.revision === build.revision
 		? frameResponse.frames : undefined));
 	let actualFrames = $derived(loadedFrames ?? []);
+	let retainedFrames = $derived(actualFrames.filter((frame) => !frame.excluded));
+	let droppedFrames = $derived(actualFrames.filter((frame) => frame.excluded));
 	let selectedObservationIds = $derived(new Set(selectedObservations));
-	let selectedFrames = $derived(actualFrames.filter((frame) => selectedObservationIds.has(frame.observation_id)));
+	let selectedFrames = $derived(actualFrames.filter((frame) => selectedObservationIds.has(frame.observation_id) && (!frame.excluded || showDropped)));
 	let retainedSelection = $derived(selectedFrames.filter((frame) => !frame.excluded));
 	let droppedSelection = $derived(selectedFrames.filter((frame) => frame.excluded));
-	let allSelected = $derived(actualFrames.length > 0 && selectedFrames.length === actualFrames.length);
 	let pendingSpecies = $derived(build.tracks.filter((item) => item.needs_review));
 	let pendingCropChanges = $derived(speciesStage && pendingSpecies.some(hasCropChanges));
 	let eligibleTracks = $derived(build.tracks.filter((item) => item.decision === 'pending' || item.decision === 'accepted'));
@@ -111,7 +121,35 @@
 	function selectTrack(id: string) {
 		selectedId = id;
 		selectedObservations = [];
+		showDropped = false;
 		moveTarget = '';
+	}
+
+	async function discardTrack(item: ReviewTrack) {
+		const viewedId = track?.id;
+		if (busy || !await save(trackPath(item.id) + '/decision', { action: 'discard' })) return;
+		removeDiscardedSelection([item.id], viewedId);
+	}
+
+	async function discardSelectedTracks() {
+		const ids = selectedTracks.map((item) => item.id);
+		const viewedId = track?.id;
+		if (busy || !ids.length || !await save('/track-edits', { action: 'discard', track_ids: ids })) return;
+		removeDiscardedSelection(ids, viewedId);
+	}
+
+	function removeDiscardedSelection(ids: string[], viewedId: string | undefined) {
+		selectedTrackIds = selectedTrackIds.filter((id) => !ids.includes(id));
+		if (!selectedTrackIds.length) mergeName = '';
+		const currentId = selectedId || viewedId;
+		if (currentId && ids.includes(currentId)) selectTrack('');
+	}
+
+	async function restoreTrack(item: ReviewTrack) {
+		const shouldSelect = !track || track.id === item.id;
+		if (busy || !await save(trackPath(item.id) + '/decision', { action: 'restore' })) return;
+		if (!discardedTracks.length) showDiscarded = false;
+		if (shouldSelect) selectTrack(item.id);
 	}
 
 	$effect(() => {
@@ -251,9 +289,24 @@
 		selectedObservations = selectedObservations.includes(id) ? selectedObservations.filter((value) => value !== id) : [...selectedObservations, id];
 	}
 
-	function changeFrames(item: ReviewTrack, action: 'drop' | 'restore_frame') {
-		const ids = (action === 'drop' ? retainedSelection : droppedSelection).map((frame) => frame.observation_id);
-		if (ids.length) void save('/track-edits', { action, track_id: item.id, observation_ids: ids });
+	function selectObservations(frames: TrackFrame[]) {
+		selectedObservations = [...new Set([...selectedObservations, ...frames.map((frame) => frame.observation_id)])];
+	}
+
+	function clearObservations(frames: TrackFrame[]) {
+		const ids = new Set(frames.map((frame) => frame.observation_id));
+		selectedObservations = selectedObservations.filter((id) => !ids.has(id));
+	}
+
+	async function changeFrames(item: ReviewTrack, action: 'drop' | 'restore_frame', frames: TrackFrame[]) {
+		if (busy || !frames.length) return;
+		const frameIndices = new Set(frames.map((frame) => frame.frame));
+		const affected = actualFrames.filter((frame) => frameIndices.has(frame.frame));
+		const hadDroppedFrames = droppedFrames.length > 0;
+		if (!await save('/track-edits', { action, track_id: item.id, observation_ids: frames.map((frame) => frame.observation_id) })) return;
+		if (track?.id !== item.id) return;
+		clearObservations(affected);
+		if (!hadDroppedFrames || !droppedFrames.length) showDropped = false;
 	}
 
 	async function move(item: FishTrack) {
@@ -268,18 +321,26 @@
 		}
 	}
 
-	function toggleMerge(id: string) {
-		mergeIds = mergeIds.includes(id) ? mergeIds.filter((value) => value !== id) : [...mergeIds, id];
+	function toggleTrack(id: string) {
+		selectedTrackIds = selectedTrackIds.includes(id)
+			? selectedTrackIds.filter((value) => value !== id)
+			: [...selectedTrackIds, id];
+		if (!selectedTrackIds.length) mergeName = '';
+	}
+
+	function clearTrackSelection() {
+		selectedTrackIds = [];
+		mergeName = '';
 	}
 
 	async function merge(event: SubmitEvent) {
 		event.preventDefault();
-		if (mergeIds.length < 2) return;
+		if (busy || !canMergeTracks) return;
+		const ids = selectedTracks.map((item) => item.id);
 		const name = mergeName.trim();
-		if (await save('/track-edits', { action: 'merge', track_ids: mergeIds, ...(name ? { species: name } : {}) })) {
-			mergeOpen = false;
-			mergeIds = [];
-			mergeName = '';
+		if (await save('/track-edits', { action: 'merge', track_ids: ids, ...(name ? { species: name } : {}) })) {
+			clearTrackSelection();
+			selectTrack(ids[0]);
 		}
 	}
 
@@ -324,6 +385,67 @@
 	</div>
 {/snippet}
 
+{#snippet trackRow(item: ReviewTrack)}
+	{@const thumb = thumbnail(item)}
+	{@const discarded = item.decision === 'discarded'}
+	<li class="relative flex items-center">
+		{#if cropStage && !discarded}
+			<label class="grid size-8 shrink-0 cursor-pointer place-items-center">
+				<input type="checkbox" class="size-4 accent-primary" aria-label={'Select track ' + item.id}
+					checked={selectedTrackIds.includes(item.id)} disabled={busy} onchange={() => toggleTrack(item.id)} />
+			</label>
+		{/if}
+		<Button variant={item.id === track?.id ? 'secondary' : 'ghost'} aria-pressed={item.id === track?.id}
+			class={'h-auto min-w-0 flex-1 justify-start gap-2 whitespace-normal px-2 py-1.5 text-left' + (cropStage ? ' pr-10' : '')}
+			onclick={() => selectTrack(item.id)}>
+			{#if thumb}
+				<img class="h-9 w-12 shrink-0 rounded-sm bg-muted object-cover" src={thumb} loading="lazy" alt="" />
+			{:else}
+				<span class="grid h-9 w-12 shrink-0 place-items-center rounded-sm bg-muted text-muted-foreground"><ImageIcon aria-hidden="true" /></span>
+			{/if}
+			<span class="grid min-w-0 gap-0.5">
+				<span class="font-medium">Track {item.id}</span>
+				<span class="truncate text-xs text-muted-foreground">{item.species || readable(item.decision)}</span>
+			</span>
+		</Button>
+		{#if cropStage}
+			<Button variant="ghost" size="icon-sm" class="absolute top-1 right-1 text-muted-foreground"
+				aria-label={(discarded ? 'Restore track ' : 'Discard track ') + item.id}
+				title={(discarded ? 'Restore track ' : 'Discard track ') + item.id}
+				disabled={busy} onclick={() => discarded ? restoreTrack(item) : discardTrack(item)}>
+				{#if discarded}<RotateCcw aria-hidden="true" />{:else}<X aria-hidden="true" />{/if}
+			</Button>
+		{/if}
+	</li>
+{/snippet}
+
+{#snippet observationCard(item: ReviewTrack, observation: TrackFrame, editable: boolean)}
+	{@const selected = selectedObservationIds.has(observation.observation_id)}
+	{@const frameName = 'frame ' + (observation.frame + 1)}
+	<li class={'relative w-36 shrink-0 overflow-hidden rounded-md border ' + (selected ? 'border-ring ring-1 ring-ring' : '')}>
+		<img class="aspect-video w-full bg-muted object-contain" src={observation.url} loading="lazy"
+			alt={'Track crop from ' + frameName} />
+		{#if editable}
+			<Button variant="outline" size="icon-sm" class="absolute top-1 right-1 bg-background/90 dark:bg-background/90"
+				aria-label={(observation.excluded ? 'Recover ' : 'Drop ') + frameName}
+				title={(observation.excluded ? 'Recover ' : 'Drop ') + frameName} disabled={busy}
+				onclick={() => changeFrames(item, observation.excluded ? 'restore_frame' : 'drop', [observation])}>
+				{#if observation.excluded}<RotateCcw aria-hidden="true" />{:else}<X aria-hidden="true" />{/if}
+			</Button>
+		{/if}
+		<div class="grid gap-1 p-2 text-xs">
+			<span class="font-medium">Frame {observation.frame + 1} · {clock(observation.time)}</span>
+			{#if editable}
+				<label class="flex items-center gap-1.5">
+					<input type="checkbox" checked={selected} disabled={busy} onchange={() => toggleObservation(observation.observation_id)} />
+					Select <span class="sr-only">observation on {frameName}</span>
+				</label>
+			{/if}
+			{@render cropActions(observation, true)}
+		</div>
+	</li>
+{/snippet}
+
 {#snippet evidenceCard(item: ReviewTrack, crop: FishTrack['candidates'][number], selected: string[], editable: boolean)}
 	{@const chosen = selected.includes(crop.id)}
 	<figure class={'w-36 shrink-0 overflow-hidden rounded-md border ' + (chosen ? 'border-ring ring-1 ring-ring' : '')}>
@@ -349,9 +471,6 @@
 			<h2 class="font-semibold">{speciesStage ? 'Review species' : 'Fish track review'}</h2>
 			<p class="fish-quiet mt-1">{build.tracks.length} tracks · {build.tracks.filter((item) => item.decision === 'accepted').length} labeled</p>
 		</div>
-		{#if cropStage && eligibleTracks.length > 1}
-			<Button size="sm" variant="outline" disabled={busy} aria-expanded={mergeOpen} onclick={() => (mergeOpen = !mergeOpen)}>Merge tracks</Button>
-		{/if}
 	</header>
 
 	<datalist id="fish-track-classes">
@@ -412,172 +531,187 @@
 			</div>
 			{#if pendingCropChanges}<p class="fish-quiet" role="status">Re-identify changed crops before confirming species decisions.</p>{/if}
 		</form>
-	{:else if track}
-		{@const editable = cropStage && (track.decision === 'pending' || track.decision === 'accepted')}
-		{#if mergeOpen && cropStage}
-			<form class="grid gap-2 rounded-md border p-3" onsubmit={merge}>
-				<h3 class="text-sm font-semibold">Select tracks to merge</h3>
-				<div class="flex flex-wrap gap-3">
-					{#each eligibleTracks as item (item.id)}
-						<label class="flex items-center gap-1.5 text-sm">
-							<input type="checkbox" checked={mergeIds.includes(item.id)} onchange={() => toggleMerge(item.id)} disabled={busy} />
-							Track {item.id}{#if item.species} · {item.species}{/if}
-						</label>
-					{/each}
-				</div>
-				<label class="grid max-w-sm gap-1 text-sm">
-					Species label
-					<Input bind:value={mergeName} list="fish-track-classes" maxlength={140} placeholder="Keep the existing label if compatible" />
-				</label>
-				<div><Button type="submit" size="sm" disabled={busy || mergeIds.length < 2}>Apply merge</Button></div>
-			</form>
-		{/if}
+	{:else}
 		<div class="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(13rem,1fr)_minmax(0,3fr)]">
-			<div class="min-w-0">
-				<h3 class="mb-2 text-sm font-medium">Found tracks</h3>
-				<ul class="grid max-h-80 content-start gap-1 overflow-y-auto rounded-md border p-1" aria-label="Found tracks">
-					{#each build.tracks as item (item.id)}
-						{@const thumb = thumbnail(item)}
-						<li>
-							<Button variant={item.id === track.id ? 'secondary' : 'ghost'} aria-pressed={item.id === track.id}
-								class="h-auto w-full justify-start gap-2 whitespace-normal px-2 py-1.5 text-left" onclick={() => selectTrack(item.id)}>
-								{#if thumb}
-									<img class="h-9 w-12 shrink-0 rounded-sm bg-muted object-cover" src={thumb} loading="lazy" alt="" />
-								{:else}
-									<span class="grid h-9 w-12 shrink-0 place-items-center rounded-sm bg-muted text-muted-foreground"><ImageIcon aria-hidden="true" /></span>
-								{/if}
-								<span class="grid min-w-0 gap-0.5">
-									<span class="font-medium">Track {item.id}</span>
-									<span class="truncate text-xs text-muted-foreground">{item.species || readable(item.decision)}</span>
-								</span>
-							</Button>
-						</li>
-					{/each}
-				</ul>
-			</div>
-			<div class="grid min-w-0 content-start gap-4">
-				<div>
-					<h3 class="font-semibold">Track {track.id}</h3>
-					<p class="fish-quiet">{track.observation_count ?? actualFrames.length} observed frames</p>
-				</div>
-				{#if actualFrames.length}
-					<div class="grid min-w-0 gap-2">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<h4 class="text-sm font-medium">Observations</h4>
-							{#if editable}
-								<div class="flex flex-wrap items-center gap-2">
-									<span class="fish-quiet" role="status">{selectedFrames.length} selected</span>
-									<Button size="sm" variant="ghost" disabled={busy || allSelected}
-										onclick={() => (selectedObservations = actualFrames.map((frame) => frame.observation_id))}>Select all</Button>
-									<Button size="sm" variant="ghost" disabled={busy || !selectedFrames.length}
-										onclick={() => (selectedObservations = [])}>Clear selection</Button>
-								</div>
-							{/if}
+			<div class="grid min-w-0 gap-2">
+				<h3 class="text-sm font-medium">Found tracks</h3>
+				{#if foundTracks.length}
+					<ul class="grid max-h-80 content-start gap-1 overflow-y-auto rounded-md border p-1" aria-label="Found tracks">
+						{#each foundTracks as item (item.id)}
+							{@render trackRow(item)}
+						{/each}
+					</ul>
+				{:else}
+					<p class="fish-quiet">No active tracks.</p>
+				{/if}
+				{#if cropStage && selectedTracks.length}
+					<form class="grid min-w-0 gap-2 rounded-md border p-2" aria-label="Selected track actions" onsubmit={merge}>
+						<p class="text-sm font-medium">{selectedTracks.length} selected</p>
+						{#if canMergeTracks}
+							<p class="fish-quiet">Merges into Track {selectedTracks[0].id}.</p>
+							<label class="grid gap-1 text-sm">
+								Species label
+								<Input bind:value={mergeName} list="fish-track-classes" maxlength={140} placeholder="Keep existing label" disabled={busy} />
+							</label>
+						{:else if selectedTracks.length > 1}
+							<p class="fish-quiet">Only pending or labeled tracks can be merged.</p>
+						{/if}
+						<div class="flex flex-wrap gap-1.5">
+							<Button type="submit" size="sm" disabled={busy || !canMergeTracks}>Merge selected tracks</Button>
+							<Button size="sm" variant="outline" disabled={busy} onclick={discardSelectedTracks}>Discard selected tracks</Button>
+							<Button size="sm" variant="ghost" disabled={busy} onclick={clearTrackSelection}>Clear track selection</Button>
 						</div>
-						{#key track.id}
-							<ul class="flex w-full min-w-0 gap-2 overflow-x-auto px-1 pb-2" aria-label="Track observations">
-								{#each actualFrames as observation (observation.observation_id)}
-									{@const selected = selectedObservationIds.has(observation.observation_id)}
-									<li class={'w-36 shrink-0 overflow-hidden rounded-md border ' + (selected ? 'border-ring ring-1 ring-ring' : '')}>
-										<img class="aspect-video w-full bg-muted object-contain" src={observation.url} loading="lazy"
-											alt={'Track crop from frame ' + (observation.frame + 1)} />
-										<div class="grid gap-1 p-2 text-xs">
-											<span class="font-medium">Frame {observation.frame + 1} · {clock(observation.time)}</span>
-											{#if observation.excluded}<span class="text-muted-foreground">Dropped</span>{/if}
-											{#if editable}
-												<label class="flex items-center gap-1.5">
-													<input type="checkbox" checked={selected} disabled={busy} onchange={() => toggleObservation(observation.observation_id)} />
-													Select <span class="sr-only">observation on frame {observation.frame + 1}</span>
-												</label>
-											{/if}
-											{@render cropActions(observation, true)}
-										</div>
-									</li>
+					</form>
+				{/if}
+				{#if discardedTracks.length}
+					<details class="rounded-md border" bind:open={showDiscarded} ontoggle={(event) => {
+						if (!event.currentTarget.open && track?.decision === 'discarded') selectTrack('');
+					}}>
+						<summary class="cursor-pointer px-3 py-2 text-sm font-medium">Discarded tracks ({discardedTracks.length})</summary>
+						{#if showDiscarded}
+							<ul class="grid max-h-64 content-start gap-1 overflow-y-auto border-t p-1" aria-label="Discarded tracks">
+								{#each discardedTracks as item (item.id)}
+									{@render trackRow(item)}
 								{/each}
 							</ul>
-						{/key}
-						{#if editable && selectedFrames.length}
-							<div class="grid gap-2 rounded-md border p-3">
-								<div class="flex flex-wrap items-end gap-2">
-									<label class="grid min-w-40 gap-1 text-sm">
-										Move selected observations to
-										<select class="fish-field" bind:value={moveTarget} disabled={busy}>
-											<option value="">Choose a track</option>
-											<option value="new">A new track</option>
-											{#each eligibleTracks.filter((item) => item.id !== track?.id) as item (item.id)}<option value={item.id}>Track {item.id}</option>{/each}
-										</select>
-									</label>
-									<Button size="sm" variant="outline" disabled={busy || !moveTarget} onclick={() => track && move(track)}>Move observations</Button>
-									<Button size="sm" variant="outline" disabled={busy || !retainedSelection.length}
-										onclick={() => track && changeFrames(track, 'drop')}>Drop selected frames</Button>
-									<Button size="sm" variant="outline" disabled={busy || !droppedSelection.length}
-										onclick={() => track && changeFrames(track, 'restore_frame')}>Recover selected frames</Button>
-								</div>
-								<p class="text-xs text-muted-foreground">Dropping a frame excludes it from every track in this dataset. Moving a dropped observation keeps it dropped.</p>
-							</div>
 						{/if}
-					</div>
-				{:else if frameError && !loadedFrames}
-					<div class="flex flex-wrap items-center gap-2">
-						<p class="fish-quiet" role="status">{frameError}</p>
-						<Button size="sm" variant="outline" onclick={() => (frameRetry += 1)}>Retry observations</Button>
-					</div>
-				{:else}
-					<p class="fish-quiet" role="status">{loadedFrames ? 'No track observations available.' : 'Loading observations…'}</p>
+					</details>
 				{/if}
-				{#if cropStage}
-					{#if track.decision === 'pending'}
-						<div class="flex flex-wrap gap-2">
-							<Button variant="outline" disabled={busy || !canChooseIdentification(track)} aria-haspopup="dialog"
-								onclick={() => track && openIdentification([track])}>Identify species automatically</Button>
-							<Button variant="outline" disabled={busy || !identifiable.length} aria-haspopup="dialog"
-								onclick={() => openIdentification(identifiable)}>Identify pending tracks automatically</Button>
-						</div>
-					{/if}
-					{#if track.identification_message}<p class="fish-quiet" role="status">{track.identification_message}</p>{/if}
-					{#if track.identification_error}<p class="text-sm text-destructive" role="alert">{track.identification_error}</p>{/if}
-					{#if hasProposal(track) && (track.decision === 'pending' || track.classification_origin === 'bioclip_review')}
-						{@const matches = matchesScoredCrops(track)}
-						<div class="grid gap-2">
-							<h4 class="text-sm font-medium">Identification proposals</h4>
-							{#each track.proposals as proposal (proposal.name)}
-								<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm">
-									<div>{proposal.name}{#if proposal.common_name}<span class="fish-quiet"> · {proposal.common_name}</span>{/if} <span class="fish-quiet">· {proposal.score.toPrecision(3)}</span></div>
-									<Button variant="outline" size="sm" disabled={busy || !matches} onclick={() => track && saveLabel(track, 'approve', proposal.name)}>Approve</Button>
-								</div>
-							{/each}
-							{#if !matches}
-								<p class="fish-quiet" role="status">Re-identify this track to score the selected crops before approving a species.</p>
-							{:else}
-								<div class="flex flex-wrap items-end gap-2">
-									<label class="grid min-w-36 flex-1 gap-1 text-sm">
-									Species to approve
-										<Input maxlength={140} list="fish-track-classes" disabled={busy} value={approvalName(track)}
-											oninput={(event) => {
-												if (track) approvalNames[track.id] = { job: track.identification_job_id ?? null, name: event.currentTarget.value };
-											}} />
-									</label>
-									<Button variant="outline" size="sm" disabled={busy || !approvalName(track).trim()}
-										onclick={() => track && saveLabel(track, 'approve')}>Approve species</Button>
+			</div>
+			{#if track}
+				{@const editable = cropStage && (track.decision === 'pending' || track.decision === 'accepted')}
+				<div class="grid min-w-0 content-start gap-4">
+					<div>
+						<h3 class="font-semibold">Track {track.id}</h3>
+						<p class="fish-quiet">{track.observation_count ?? actualFrames.length} observed frames</p>
+					</div>
+					{#if loadedFrames}
+						<div class="grid min-w-0 gap-2">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<h4 class="text-sm font-medium">Observations</h4>
+								{#if editable && actualFrames.length}
+									<div class="flex flex-wrap items-center gap-2">
+										<span class="fish-quiet" role="status">{selectedFrames.length} selected</span>
+										{#if retainedFrames.length}
+											<Button size="sm" variant="ghost" disabled={busy || retainedSelection.length === retainedFrames.length}
+												onclick={() => selectObservations(retainedFrames)}>Select all</Button>
+										{/if}
+										<Button size="sm" variant="ghost" disabled={busy || !selectedFrames.length}
+											onclick={() => (selectedObservations = [])}>Clear selection</Button>
+									</div>
+								{/if}
+							</div>
+							{#key track.id}
+								{#if retainedFrames.length}
+									<ul class="flex w-full min-w-0 gap-2 overflow-x-auto px-1 pb-2" aria-label="Track observations">
+										{#each retainedFrames as observation (observation.observation_id)}
+											{@render observationCard(track, observation, editable)}
+										{/each}
+									</ul>
+								{:else}
+									<p class="fish-quiet" role="status">{droppedFrames.length ? 'All observations have been dropped.' : 'No track observations available.'}</p>
+								{/if}
+								{#if droppedFrames.length}
+									<details class="min-w-0 rounded-md border" bind:open={showDropped} ontoggle={(event) => {
+										if (!event.currentTarget.open) clearObservations(droppedFrames);
+									}}>
+										<summary class="cursor-pointer px-3 py-2 text-sm font-medium">Dropped frames ({droppedFrames.length})</summary>
+										{#if showDropped}
+											{#if editable && droppedFrames.length > 1}
+												<Button size="sm" variant="ghost" class="mx-2" disabled={busy || droppedSelection.length === droppedFrames.length}
+													onclick={() => selectObservations(droppedFrames)}>Select all dropped frames</Button>
+											{/if}
+											<ul class="flex w-full min-w-0 gap-2 overflow-x-auto px-3 pb-3" aria-label="Dropped frames">
+												{#each droppedFrames as observation (observation.observation_id)}
+													{@render observationCard(track, observation, editable)}
+												{/each}
+											</ul>
+										{/if}
+									</details>
+								{/if}
+							{/key}
+							{#if editable && selectedFrames.length}
+								<div class="grid gap-2 rounded-md border p-3">
+									<div class="flex flex-wrap items-end gap-2">
+										<label class="grid min-w-40 gap-1 text-sm">
+											Move selected observations to
+											<select class="fish-field" bind:value={moveTarget} disabled={busy}>
+												<option value="">Choose a track</option>
+												<option value="new">A new track</option>
+												{#each eligibleTracks.filter((item) => item.id !== track?.id) as item (item.id)}<option value={item.id}>Track {item.id}</option>{/each}
+											</select>
+										</label>
+										<Button size="sm" variant="outline" disabled={busy || !moveTarget} onclick={() => track && move(track)}>Move observations</Button>
+										<Button size="sm" variant="outline" disabled={busy || !retainedSelection.length}
+											onclick={() => track && changeFrames(track, 'drop', retainedSelection)}>Drop selected frames</Button>
+										<Button size="sm" variant="outline" disabled={busy || !droppedSelection.length}
+											onclick={() => track && changeFrames(track, 'restore_frame', droppedSelection)}>Recover selected frames</Button>
+									</div>
+									<p class="text-xs text-muted-foreground">Dropping a frame excludes it from every track in this dataset. Moving a dropped observation keeps it dropped.</p>
 								</div>
 							{/if}
 						</div>
-					{/if}
-					{#if track.decision === 'discarded' || track.decision === 'unknown'}
-						<div><Button variant="outline" disabled={busy} onclick={() => track && save(trackPath(track.id) + '/decision', { action: 'restore' })}>Restore track</Button></div>
-					{:else}
-						<div class="flex flex-wrap items-end gap-2">
-							<label class="grid min-w-36 flex-1 gap-1 text-sm">
-								Species or class name
-								<Input list="fish-track-classes" maxlength={140} value={species[track.id] ?? track.species ?? ''}
-									oninput={(event) => { if (track) species[track.id] = event.currentTarget.value; }} />
-							</label>
-							<Button size="sm" variant="outline" disabled={busy || !(species[track.id] ?? track.species ?? '').trim()} onclick={() => track && saveLabel(track, 'manual')}>Save manual label</Button>
-							<Button size="sm" variant="destructive" disabled={busy} onclick={() => track && save(trackPath(track.id) + '/decision', { action: 'discard' })}>Discard track</Button>
+					{:else if frameError}
+						<div class="flex flex-wrap items-center gap-2">
+							<p class="fish-quiet" role="status">{frameError}</p>
+							<Button size="sm" variant="outline" onclick={() => (frameRetry += 1)}>Retry observations</Button>
 						</div>
+					{:else}
+						<p class="fish-quiet" role="status">Loading observations…</p>
 					{/if}
-				{/if}
-			</div>
+					{#if cropStage}
+						{#if track.decision === 'pending'}
+							<div class="flex flex-wrap gap-2">
+								<Button variant="outline" disabled={busy || !canChooseIdentification(track)} aria-haspopup="dialog"
+									onclick={() => track && openIdentification([track])}>Identify species automatically</Button>
+								<Button variant="outline" disabled={busy || !identifiable.length} aria-haspopup="dialog"
+									onclick={() => openIdentification(identifiable)}>Identify pending tracks automatically</Button>
+							</div>
+						{/if}
+						{#if track.identification_message}<p class="fish-quiet" role="status">{track.identification_message}</p>{/if}
+						{#if track.identification_error}<p class="text-sm text-destructive" role="alert">{track.identification_error}</p>{/if}
+						{#if hasProposal(track) && (track.decision === 'pending' || track.classification_origin === 'bioclip_review')}
+							{@const matches = matchesScoredCrops(track)}
+							<div class="grid gap-2">
+								<h4 class="text-sm font-medium">Identification proposals</h4>
+								{#each track.proposals as proposal (proposal.name)}
+									<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm">
+										<div>{proposal.name}{#if proposal.common_name}<span class="fish-quiet"> · {proposal.common_name}</span>{/if} <span class="fish-quiet">· {proposal.score.toPrecision(3)}</span></div>
+										<Button variant="outline" size="sm" disabled={busy || !matches} onclick={() => track && saveLabel(track, 'approve', proposal.name)}>Approve</Button>
+									</div>
+								{/each}
+								{#if !matches}
+									<p class="fish-quiet" role="status">Re-identify this track to score the selected crops before approving a species.</p>
+								{:else}
+									<div class="flex flex-wrap items-end gap-2">
+										<label class="grid min-w-36 flex-1 gap-1 text-sm">
+										Species to approve
+											<Input maxlength={140} list="fish-track-classes" disabled={busy} value={approvalName(track)}
+												oninput={(event) => {
+													if (track) approvalNames[track.id] = { job: track.identification_job_id ?? null, name: event.currentTarget.value };
+												}} />
+										</label>
+										<Button variant="outline" size="sm" disabled={busy || !approvalName(track).trim()}
+											onclick={() => track && saveLabel(track, 'approve')}>Approve species</Button>
+									</div>
+								{/if}
+							</div>
+						{/if}
+						{#if track.decision === 'discarded' || track.decision === 'unknown'}
+							<div><Button variant="outline" disabled={busy} onclick={() => track && restoreTrack(track)}>Restore track</Button></div>
+						{:else}
+							<div class="flex flex-wrap items-end gap-2">
+								<label class="grid min-w-36 flex-1 gap-1 text-sm">
+									Species or class name
+									<Input list="fish-track-classes" maxlength={140} value={species[track.id] ?? track.species ?? ''}
+										oninput={(event) => { if (track) species[track.id] = event.currentTarget.value; }} />
+								</label>
+								<Button size="sm" variant="outline" disabled={busy || !(species[track.id] ?? track.species ?? '').trim()} onclick={() => track && saveLabel(track, 'manual')}>Save manual label</Button>
+							</div>
+						{/if}
+					{/if}
+				</div>
+			{/if}
 		</div>
 	{/if}
 
