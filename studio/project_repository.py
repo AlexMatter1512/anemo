@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import psycopg
 from anemo_domain import fish_builder
+from anemo_domain import store
 from anemo_domain.store import Problem as ProjectProblem
 from anemo_domain.store import database, init as initialize_database, job_view as public_job
 from psycopg.rows import DictRow
@@ -87,7 +88,7 @@ def project_detail(project_id: str) -> dict:
             "SELECT id, name FROM classes WHERE project_id=%s ORDER BY name, id", (project_id,),
         ).fetchall()
         datasets = db.execute(
-            """SELECT id, video_id, name, created_at, frame_count
+            """SELECT id, video_id, name, created_at, frame_count, snapshot
                FROM datasets WHERE project_id=%s ORDER BY created_at DESC NULLS LAST, id DESC""",
             (project_id,),
         ).fetchall()
@@ -105,6 +106,10 @@ def project_detail(project_id: str) -> dict:
         ).fetchall()
 
     views = [public_job(job) for job in jobs]
+    for dataset in datasets:
+        snapshot = dataset.pop("snapshot")
+        if dataset["video_id"] is None:
+            dataset["dataset_ids"] = store.read_json(snapshot)["dataset_ids"]
     runs = []
     for job, view in zip(jobs, views, strict=True):
         if job["kind"] == "analysis":
