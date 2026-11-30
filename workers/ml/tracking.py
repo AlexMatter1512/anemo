@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from cpu.media import Progress
@@ -76,7 +77,7 @@ def _apply_clicks(predictor, state, clicks, index, width, height):
     return (logits[0, 0] > 0).cpu().numpy()
 
 
-def _track_path(predictor, media, points, start, stop, manifest, window, emit):
+def _track_path(predictor, stage_frame, points, start, stop, manifest, window, emit, *, scratch):
     """Propagate from one positive prompt in chronological, overlapping SAM windows."""
     import torch
 
@@ -86,10 +87,10 @@ def _track_path(predictor, media, points, start, stop, manifest, window, emit):
     while True:
         end = cursor + direction * min(abs(stop - cursor), window - 1)
         first, last = sorted((cursor, end))
-        with tempfile.TemporaryDirectory(prefix="sam-frames-") as folder:
+        with tempfile.TemporaryDirectory(prefix="sam-frames-", dir=scratch) as folder:
             for index in range(first, last + 1):
                 local_frame = Path(folder, f"{index - first:06}.jpg")
-                local_frame.symlink_to((media / "frames" / f"{index:06}.jpg").resolve())
+                stage_frame(index, local_frame)
             # SAM 2 makes nonblocking state transfers. Offloading its Metal state
             # to CPU can return stale mask tensors even after a GPU synchronize.
             state = predictor.init_state(
@@ -148,7 +149,7 @@ def _paths(grouped, first_frame, last_frame, mode, frame):
                 yield obj, points, anchor, last, first == anchor
 
 
-def _track(predictor, media, grouped, mode, frame, manifest, window, out, report, frame_range=None):
+def _track(predictor, stage_frame, grouped, mode, frame, manifest, window, out, report, frame_range=None):
     count = len(manifest["frames"])
     first_frame, last_frame = frame_range or (0, count - 1)
     paths = list(_paths(grouped, first_frame, last_frame, mode, frame))
@@ -171,7 +172,7 @@ def _track(predictor, media, grouped, mode, frame, manifest, window, out, report
                 message = "Previewing" if mode == "preview" else f"Tracking {direction} from frame {start + 1} ·"
                 report(done / work, f"{message} frame {index + 1} of {count}")
 
-            _track_path(predictor, media, points, start, stop, manifest, window, emit)
+            _track_path(predictor, stage_frame, points, start, stop, manifest, window, emit, scratch=staging)
 
         destination = out / "masks.json"
         mask_dir = out / "masks"
@@ -195,9 +196,20 @@ def _track(predictor, media, grouped, mode, frame, manifest, window, out, report
 
 
 def track(media: Path, annotation: dict, mode: str, frame: int, out: Path, report: Progress) -> dict:
+    manifest = json.loads((media / "manifest.json").read_text())
+
+    def stage_frame(index: int, destination: Path) -> None:
+        destination.symlink_to((media / "frames" / f"{index:06}.jpg").resolve())
+
+    return track_indexed(manifest, stage_frame, annotation, mode, frame, out, report)
+
+
+def track_indexed(
+    manifest: dict, stage_frame: Callable[[int, Path], None], annotation: dict,
+    mode: str, frame: int, out: Path, report: Progress,
+) -> dict:
     import torch
 
-    manifest = json.loads((media / "manifest.json").read_text())
     count = len(manifest["frames"])
     if mode not in {"preview", "propagate"} or not 0 <= frame < count:
         raise ValueError("Unknown tracking mode or invalid frame.")
@@ -215,7 +227,7 @@ def track(media: Path, annotation: dict, mode: str, frame: int, out: Path, repor
     def run(target):
         with torch.inference_mode():
             predictor = _load_predictor(target)
-            _track(predictor, media, grouped, mode, frame, manifest, window, out, report, (first_frame, last_frame))
+            _track(predictor, stage_frame, grouped, mode, frame, manifest, window, out, report, (first_frame, last_frame))
     fallback = False
     try:
         run(device)

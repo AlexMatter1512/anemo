@@ -3,8 +3,9 @@
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from typing import BinaryIO
 
@@ -23,7 +24,7 @@ def connection_string() -> str | None:
 
 
 def compute_connection(role: str, step: str) -> str | None:
-    if (role, step) in {("cpu", "import"), ("ml", "analysis")}:
+    if (role, step) in {("cpu", "import"), ("ml", "analysis"), ("ml", "track")}:
         return connection_string()
     return None
 
@@ -124,28 +125,43 @@ def write_json(key: str, value: object, *, connection: str, overwrite: bool = Fa
         _upload(service.get_container_client(_container_name()), key, data, "application/json", overwrite=overwrite)
 
 
-def upload_import(out: Path, key: str, summary: dict, *, connection: str) -> None:
-    """Upload a complete import attempt, writing its summary last as the completion marker."""
+def upload_attempt(
+    out: Path, key: str, summary: dict, files: Iterable[tuple[str, str]], *, connection: str,
+) -> None:
+    """Publish the selected attempt files and write its summary as the completion marker."""
     _validate_key(key)
     summary_data = _json_bytes(summary)
-    files = (("preview.mp4", "video/mp4"), ("manifest.json", "application/json"))
+    root = out.resolve()
     with _storage_errors("upload"), _service(connection) as service:
         container = service.get_container_client(_container_name())
         for name, content_type in files:
-            with (out / name).open("rb") as source:
+            _validate_key(name)
+            path = (root / name).resolve()
+            if name == "summary.json" or not path.is_relative_to(root):
+                raise ValueError("Invalid attempt artifact path.")
+            with path.open("rb") as source:
                 _upload(container, f"{key}/{name}", source, content_type)
-        for index in range(summary["frame_count"]):
-            name = f"frames/{index:06d}.jpg"
-            with (out / name).open("rb") as source:
-                _upload(container, f"{key}/{name}", source, "image/jpeg")
         _upload(container, f"{key}/summary.json", summary_data, "application/json")
+
+
+def upload_import(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    files = chain(
+        (("preview.mp4", "video/mp4"), ("manifest.json", "application/json")),
+        ((f"frames/{index:06d}.jpg", "image/jpeg") for index in range(summary["frame_count"])),
+    )
+    upload_attempt(out, key, summary, files, connection=connection)
 
 
 def upload_analysis(out: Path, key: str, summary: dict, *, connection: str) -> None:
-    _validate_key(key)
-    summary_data = _json_bytes(summary)
-    with _storage_errors("upload"), _service(connection) as service:
-        container = service.get_container_client(_container_name())
-        with (out / "results.json").open("rb") as source:
-            _upload(container, f"{key}/results.json", source, "application/json")
-        _upload(container, f"{key}/summary.json", summary_data, "application/json")
+    upload_attempt(out, key, summary, (("results.json", "application/json"),), connection=connection)
+
+
+def upload_track(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    masks = sorted((out / "masks").glob("[0-9]*.json"))
+    if len(masks) != summary["frame_count"]:
+        raise ValueError("Tracking results do not contain the expected frame masks.")
+    files = chain(
+        (("masks.json", "application/json"),),
+        ((f"masks/{path.name}", "application/json") for path in masks),
+    )
+    upload_attempt(out, key, summary, files, connection=connection)

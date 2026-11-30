@@ -107,7 +107,19 @@ def execute(spec, out, report):
 
         return fish_sam.compute(params, out, report)
     if step == "track":
-        from .tracking import track
+        from .tracking import track, track_indexed
+
+        connection = azure_storage.connection_string()
+        if connection:
+            media_key = params["media"]
+            with azure_storage.artifact_container(connection=connection) as container:
+                manifest = json.loads(azure_storage.read_bytes(f"{media_key}/manifest.json", container=container))
+                annotation = json.loads(azure_storage.read_bytes(params["document"], container=container))
+
+                def stage_frame(index, destination):
+                    azure_storage.download_file(f"{media_key}/frames/{index:06d}.jpg", destination, container=container)
+
+                return track_indexed(manifest, stage_frame, annotation, params["mode"], params["frame"], out, report)
 
         return track(
             s.artifact(params["media"]),
