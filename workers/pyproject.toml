@@ -3,6 +3,8 @@ name = "anemo-workers"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "adlfs==2025.8.0",
+    "av==17.0.1",
     "psycopg[binary]==3.3.3",
     "temporalio==1.36.1",
 ]

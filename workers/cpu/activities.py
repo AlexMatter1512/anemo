@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from contextlib import suppress
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from shared import VideoProbeResult
+from shared.azure_storage import connection_string
 from shared.store import artifact
 
 from .media import VIDEO_INPUT, duration_seconds
@@ -31,38 +33,28 @@ def _video_source(source_key: str) -> Path:
 @activity.defn
 async def probe_video(source_key: str) -> VideoProbeResult:
     """Read the dimensions and duration in seconds of a stored video."""
-    source = _video_source(source_key)
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "ffprobe",
-            "-v", "error",
-            *VIDEO_INPUT,
-            "-select_streams", "V:0",
-            "-show_entries", "stream=width,height,duration:format=duration",
-            "-of", "json",
-            str(source),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+    if connection_string():
+        if any(part in ("", ".", "..") for part in source_key.split("/")) or "\x00" in source_key:
+            raise ApplicationError("Invalid video artifact key.", non_retryable=True)
+        result = await _probe_process(
+            sys.executable, "-B", "-m", "cpu.blob_probe", source_key, tool="Azure video probe",
         )
-    except FileNotFoundError:
-        raise ApplicationError(
-            "FFprobe is missing from the CPU worker's PATH.", non_retryable=True
-        ) from None
+        if "error" in result:
+            raise ApplicationError(result["error"], non_retryable=result["non_retryable"])
+        activity.logger.info("Video metadata read storage=azure")
+        return result
 
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=15)
-    except TimeoutError:
-        raise ApplicationError("FFprobe timed out while reading video metadata.") from None
-    finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-
-    if process.returncode != 0:
-        raise ApplicationError("FFprobe could not read the video.", non_retryable=True)
-
-    metadata = json.loads(output)
+    source = _video_source(source_key)
+    metadata = await _probe_process(
+        "ffprobe",
+        "-v", "error",
+        *VIDEO_INPUT,
+        "-select_streams", "V:0",
+        "-show_entries", "stream=width,height,duration:format=duration",
+        "-of", "json",
+        str(source),
+        tool="FFprobe",
+    )
     streams = metadata.get("streams", [])
     if not streams:
         raise ApplicationError("The file contains no video stream.", non_retryable=True)
@@ -75,3 +67,31 @@ async def probe_video(source_key: str) -> VideoProbeResult:
         metadata.get("format", {}).get("duration")
     )
     return {"width": width, "height": height, "duration": duration}
+
+
+async def _probe_process(*command: str, tool: str) -> dict:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=Path(__file__).resolve().parents[1],
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        raise ApplicationError(
+            f"{tool} is missing from the CPU worker's PATH.", non_retryable=True
+        ) from None
+
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=15)
+    except TimeoutError:
+        raise ApplicationError(f"{tool} timed out while reading video metadata.") from None
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+    if process.returncode != 0:
+        raise ApplicationError(f"{tool} could not read the video.", non_retryable=tool == "FFprobe")
+    return json.loads(output)

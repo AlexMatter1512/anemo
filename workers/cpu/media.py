@@ -7,7 +7,9 @@ import math
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 
 Progress = Callable[[float, str], None]
@@ -16,7 +18,17 @@ VIDEO_FORMATS = "mov,matroska,webm,avi,asf,flv,mpeg,mpegts,ogg,m4v,h264,hevc"
 VIDEO_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist", VIDEO_FORMATS]
 
 
-def duration_seconds(value: str | None) -> float | None:
+@dataclass(frozen=True)
+class VideoStreams:
+    video_index: int
+    audio_index: int | None
+    audio_delay: float
+    duration: float | None
+    width: int | None = None
+    height: int | None = None
+
+
+def duration_seconds(value: str | float | None) -> float | None:
     if value is None:
         return None
     try:
@@ -60,6 +72,59 @@ def _ffmpeg(args: list[str], on_time: Callable[[float], None]) -> None:
 
 def _fraction(seconds: float, duration: float) -> float:
     return min(seconds / duration, 1.0) if duration > 0 else 0.0
+
+
+class _ProbeSource:
+    """Keep transport exceptions out of PyAV diagnostics."""
+
+    def __init__(self, source: BinaryIO):
+        self.source = source
+
+    def read(self, size: int) -> bytes:
+        try:
+            return self.source.read(size)
+        except Exception:
+            raise OSError("Could not read the video source.") from None
+
+    def seek(self, offset: int, whence: int) -> int:
+        return self.source.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self.source.tell()
+
+
+def read_stream_metadata(source: BinaryIO) -> VideoStreams:
+    """Read the first video and audio streams using only seekable file access."""
+    import av
+
+    def reject_external_input(*_args):
+        raise ValueError("Video containers must be self-contained.")
+
+    def seconds(stream, timestamp: int | None) -> float | None:
+        return float(timestamp * stream.time_base) if timestamp is not None and stream.time_base else None
+
+    try:
+        with av.open(
+            _ProbeSource(source), options={"format_whitelist": VIDEO_FORMATS}, io_open=reject_external_input,
+        ) as container:
+            video = next((stream for stream in container.streams.video
+                          if not stream.disposition & av.stream.Disposition.attached_pic), None)
+            if video is None:
+                raise ValueError("The file contains no video stream.")
+            audio = next(iter(container.streams.audio), None)
+            duration = duration_seconds(seconds(video, video.duration))
+            if duration is None and container.duration is not None:
+                duration = duration_seconds(container.duration / av.time_base)
+            delay = 0.0
+            if audio is not None:
+                delay = (seconds(audio, audio.start_time) or 0) - (seconds(video, video.start_time) or 0)
+            codec = video.codec_context
+            return VideoStreams(
+                video.index, audio.index if audio is not None else None, delay, duration,
+                codec.width if codec is not None else None, codec.height if codec is not None else None,
+            )
+    except av.FFmpegError:
+        raise ValueError("PyAV could not read the video.") from None
 
 
 def prepare_video(source: Path, out: Path, report: Progress) -> dict:
