@@ -82,7 +82,7 @@
 			{#each strip as point (point.frame)}
 				<li class="min-w-0">
 					<Button variant={point.frame === selected ? 'secondary' : 'outline'}
-						class="grid h-auto w-full min-w-0 gap-1 p-1" aria-label={`Inspect evidence frame ${point.frame + 1}`}
+						class="grid h-auto w-full min-w-0 grid-cols-1 gap-1 p-1" aria-label={`Inspect evidence frame ${point.frame + 1}`}
 						aria-current={point.frame === selected ? 'true' : undefined} onclick={() => seek(point.frame)}>
 						<img class="block aspect-video w-full rounded-sm bg-muted object-cover" src={media(videoId) + '/frames/' + point.frame}
 							alt="" loading="lazy" />
