@@ -22,6 +22,7 @@ CONTROL_QUEUE = "studio-control"
 JOB_STEPS = {
     "import": ["import"], "analysis": ["analysis"], "track": ["track"],
     "fish_motion": ["fish_motion"], "fish_search": ["fish_search"], "fish_sam": ["fish_sam"],
+    "fish_detect": ["fish_detect"], "fish_identify": ["fish_identify"], "fish_identify_track": ["fish_identify_track"],
     "train": ["export", "train"],
 }
 

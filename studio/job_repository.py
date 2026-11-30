@@ -3,7 +3,7 @@
 import json
 import logging
 
-from anemo_domain import fish_builder
+from anemo_domain import fish_builder, fish_identification
 from psycopg.rows import DictRow
 
 from project_repository import database
@@ -11,7 +11,7 @@ from project_repository import database
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "fish_motion", "fish_search", "fish_sam", "train"}
+SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "train", "fish_sam", "fish_identify_track", *fish_builder.JOB_STAGES}
 
 
 class JobConflict(Exception):
@@ -93,6 +93,8 @@ def retry_job(job_id: str) -> DictRow | None:
             ).fetchone()
             if current is None:
                 raise JobConflict("The fish review changed. Track the current revision.")
+        elif job["kind"] == "fish_identify_track" and not fish_identification.current_job(db, job):
+            raise JobConflict("The track evidence changed. Identify the current crops.")
 
     logger.info("Job retry queued job_id=%s generation=%s kind=%s", job_id, queued["generation"], job["kind"])
     return queued

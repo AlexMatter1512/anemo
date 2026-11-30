@@ -98,7 +98,8 @@ def execute(spec, out, report):
             for track in s.read_json(params["tracks_key"])["tracks"]
             if selections.get(track["id"])
         ]
-        result = identify_tracks(s.artifact(params["media"]), tracks, out, params["settings"], report)
+        with open_indexed_media(params["media"]) as media:
+            result = identify_tracks(media, tracks, out, params["settings"], report)
         if params["previous_species_key"]:
             previous = s.read_json(params["previous_species_key"])
             result["tracks"].extend(track for track in previous["tracks"] if track["id"] not in selections)
@@ -108,9 +109,8 @@ def execute(spec, out, report):
     if step == "fish_identify_track":
         from .fish import identify_tracks
 
-        identify_tracks(
-            s.artifact(params["media"]), [s.read_json(params["track_key"])], out, params["settings"], report
-        )
+        with open_indexed_media(params["media"]) as media:
+            identify_tracks(media, [s.read_json(params["track_key"])], out, params["settings"], report)
         return {"tracks": 1}
     if step == "fish_sam":
         from . import fish_sam

@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from anemo_domain import store as s
 
-from . import fish_identification as identification, fish_track_edits as edits
+from . import datasets, fish_identification as identification, fish_track_edits as edits
 
 
 JOB_STAGES = {"fish_detect": "detecting", "fish_identify": "classifying", "fish_motion": "measuring_motion",
@@ -405,8 +405,6 @@ def review_species(db, bid, revision, changes):
 
 def finish(db, build, *, publish_policy=None):
     """Only sampled positive frames with a resolved decision for every detection can be labeled."""
-    from cpu.datasets import DatasetSplitError, validate_dataset
-
     decisions = json.loads(build["decisions"])
     by_frame = defaultdict(list)
     data = s.read_json(build["tracks_key"])
@@ -469,8 +467,8 @@ def finish(db, build, *, publish_policy=None):
     status = "completed"
     message = f"Published {len(frames)} labeled frames across {len(used)} species."
     try:
-        validate_dataset([{**snapshot, "media": s.artifact(snapshot["media"])}])
-    except DatasetSplitError as exc:
+        datasets.validate_dataset([snapshot], read_json=s.read_json)
+    except datasets.DatasetSplitError as exc:
         status = "needs_footage"
         message = f"Published the labeled frames. {exc} Combine this version with other footage when training."
     except ValueError as exc:

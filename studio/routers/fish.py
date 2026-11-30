@@ -14,7 +14,7 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 class CreateBuild(BaseModel):
     name: Name
-    workflow: Literal["guided"] = "guided"
+    workflow: Literal["automatic", "guided"] = "automatic"
     crop_review: Literal["auto", "review"] = "auto"
     species_review: Literal["auto", "auto_confident", "uncertain", "review"] = "uncertain"
     interval_scope: Literal["full", "top", "all"] = "top"

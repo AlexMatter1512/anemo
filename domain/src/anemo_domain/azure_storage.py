@@ -24,8 +24,11 @@ def connection_string() -> str | None:
 
 
 def compute_connection(role: str, step: str) -> str | None:
-    if (role, step) in {("cpu", "import"), ("cpu", "fish_motion"), ("cpu", "export"), ("ml", "analysis"),
-                        ("ml", "track"), ("ml", "fish_search"), ("ml", "fish_sam"), ("ml", "train")}:
+    if (role, step) in {
+        ("cpu", "import"), ("cpu", "export"), ("cpu", "fish_motion"),
+        ("ml", "analysis"), ("ml", "track"), ("ml", "train"), ("ml", "fish_sam"),
+        ("ml", "fish_detect"), ("ml", "fish_search"), ("ml", "fish_identify"), ("ml", "fish_identify_track"),
+    }:
         return connection_string()
     return None
 
@@ -181,6 +184,10 @@ def upload_dataset_export(out: Path, key: str, summary: dict, *, connection: str
 
 def upload_training(out: Path, key: str, summary: dict, *, connection: str) -> None:
     upload_attempt(out, key, summary, (("best.pt", "application/octet-stream"),), connection=connection)
+
+
+def upload_species(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    upload_attempt(out, key, summary, (("species.json", "application/json"),), connection=connection)
 
 
 def _mask_files(out: Path, summary: dict) -> Iterable[tuple[str, str]]:

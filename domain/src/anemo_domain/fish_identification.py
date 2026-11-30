@@ -118,7 +118,8 @@ def current_job(db, job):
     data = s.read_json(build["tracks_key"])
     track = next((t for t in data["tracks"] if t["id"] == tid), None)
     selected = json.loads(build["selections"]).get(tid, [])
-    return track is not None and evidence(track, selected, edits.excluded_frames(data, json.loads(build["decisions"]))) == stamp[0]
+    return (track is not None
+            and evidence(track, selected, edits.excluded_frames(data, json.loads(build["decisions"]))) == stamp["evidence"])
 
 
 def approve(db, bid, tid, species, decisions):
