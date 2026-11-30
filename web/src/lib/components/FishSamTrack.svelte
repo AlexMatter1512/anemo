@@ -6,6 +6,7 @@
 	import FishMotionChart from './FishMotionChart.svelte';
 	import FishRangeFields from './FishRangeFields.svelte';
 	import { fishError, fishPath, frameBounds, type FishBuildDetail, type FishRange, type Timeline } from './fish-workflow.js';
+	import { VideoScrubSeek } from './video-scrub.js';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	type Prompt = { frame: number; x: number; y: number; positive: boolean };
@@ -21,7 +22,8 @@
 		onClose: () => void;
 	} = $props();
 
-	let range = $state<FishRange>({ scope: 'full' });
+	const promptHelpId = $props.id();
+	let rangeChoice = $state<FishRange>();
 	let selected = $state(0);
 	let prompts = $state<Prompt[]>([]);
 	let include = $state(true);
@@ -37,6 +39,9 @@
 	let motionError = $state('');
 	let preview = $state<HTMLVideoElement>();
 	let playing = $state(false);
+	let holdPreviewFrame = $state(false);
+	let scrubTarget = $state<number>();
+	let sliderPointer: number | undefined;
 	let previewUnavailable = $state(false);
 	let playError = $state('');
 	let loadedFrame = $state(-1);
@@ -45,9 +50,16 @@
 	let source = $derived(media(build.video_id));
 	let frameCount = $derived(manifest?.frames.length || savedFrameCount);
 	let intervals = $derived(build.intervals ?? []);
+	let range = $derived<FishRange>(rangeChoice ?? (intervals[0] ? { scope: 'ranked', rank: intervals[0].rank } : { scope: 'full' }));
+	let completedDetectionId = $derived(build.detection_runs?.at(-1)?.job_id ?? (build.workflow !== 'guided'
+		&& ['crop_review', 'classifying', 'species_review', 'completed', 'needs_footage', 'empty'].includes(build.status)
+		? build.id : undefined));
 	let bounds = $derived(frameBounds(range, intervals, frameCount));
 	let frame = $derived(bounds ? Math.min(bounds.last, Math.max(bounds.first, selected)) : 0);
 	let timestamp = $derived(manifest?.frames[frame]?.time);
+	let scrubbing = $derived(scrubTarget !== undefined);
+	let sliderFrame = $derived(scrubTarget ?? frame);
+	let showPreview = $derived(!previewUnavailable && (playing || holdPreviewFrame));
 	let timeBounds = $derived.by(() => {
 		if (range.scope === 'full' || !bounds || !manifest) return;
 		const first = manifest.frames[bounds.first];
@@ -58,10 +70,14 @@
 	let framePoints = $derived(points.filter((point) => point.frame === frame));
 	let anchors = $derived([...new Set(points.filter((point) => point.positive).map((point) => point.frame))].sort((a, b) => a - b));
 	let seeded = $derived(points.some((point) => point.positive));
+	let addingInclude = $derived(!seeded || include);
 	let runningId = $derived(tracking && ['queued', 'running'].includes(tracking.job.status) ? tracking.job.id : '');
 	let completedId = $derived(tracking?.job.status === 'completed' ? tracking.job.id : '');
 	let locked = $derived(busy || !!runningId);
 	let mask = $derived(overlay && overlay.id === completedId && overlay.frame === frame ? overlay.result.mask : null);
+	const scrubSeek = new VideoScrubSeek(showScrubFrame);
+
+	$effect(() => () => scrubSeek.cancel());
 
 	$effect(() => {
 		const id = build.video_id;
@@ -96,12 +112,13 @@
 
 	$effect(() => {
 		const element = preview;
-		if (!playing || !element?.requestVideoFrameCallback) return;
+		if (!element?.requestVideoFrameCallback || (!playing && !scrubbing)) return;
 		let callback = element.requestVideoFrameCallback(update);
 		function update(_: number, metadata: VideoFrameCallbackMetadata) {
-			if (!element || element.paused) return;
-			playbackFrame(element, metadata.mediaTime);
-			if (!element.paused) callback = element.requestVideoFrameCallback(update);
+			if (!element) return;
+			if (scrubbing) showScrubFrame(element, metadata.mediaTime);
+			else playbackFrame(element, metadata.mediaTime);
+			if (playing || scrubbing) callback = element.requestVideoFrameCallback(update);
 		}
 		return () => element.cancelVideoFrameCallback(callback);
 	});
@@ -135,7 +152,7 @@
 		const id = completedId;
 		const index = frame;
 		const path = base;
-		if (!id || playing || (tracking?.mode === 'preview' && tracking.frame !== index)) return;
+		if (!id || playing || scrubbing || (tracking?.mode === 'preview' && tracking.frame !== index)) return;
 		const controller = new AbortController();
 		void api<Result>(path + '/' + encodeURIComponent(id) + '/frames/' + index, 'GET', undefined, controller.signal)
 			.then((result) => {
@@ -155,6 +172,8 @@
 	}
 
 	function seek(index: number) {
+		scrubTarget = undefined;
+		scrubSeek.cancel();
 		pausePlayback();
 		if (!bounds) return;
 		const next = Math.min(bounds.last, Math.max(bounds.first, index));
@@ -165,13 +184,73 @@
 		selected = next;
 	}
 
+	function showScrubFrame(element: HTMLVideoElement, time: number) {
+		if (!scrubbing || !manifest || !bounds || element.seeking || element.readyState < element.HAVE_CURRENT_DATA) return;
+		const index = framePositionAtTime(manifest.frames, time);
+		if (index < bounds.first || index > bounds.last) return;
+		selected = index;
+		loadedFrame = -1;
+		failedFrame = -1;
+		holdPreviewFrame = true;
+	}
+
+	function beginSliderDrag(event: PointerEvent) {
+		if (event.isPrimary && event.button === 0) sliderPointer = event.pointerId;
+	}
+
+	function changeSlider(index: number) {
+		const element = preview;
+		const time = manifest?.frames[index]?.time;
+		if (sliderPointer === undefined || !element || time === undefined || previewUnavailable
+			|| element.readyState < element.HAVE_METADATA) {
+			seek(index);
+			return;
+		}
+
+		if (!scrubbing) pausePlayback();
+		scrubTarget = index;
+		scrubSeek.move(element, time);
+	}
+
+	function finishScrub() {
+		sliderPointer = undefined;
+		if (scrubTarget !== undefined) seek(scrubTarget);
+	}
+
+	function endSliderDrag(event: PointerEvent) {
+		if (event.pointerId === sliderPointer) finishScrub();
+	}
+
+	async function settleStill(index: number, image: Element, available: boolean) {
+		if (!(image instanceof HTMLImageElement)) return;
+		if (available) {
+			try {
+				await image.decode();
+			} catch {
+				available = false;
+			}
+		}
+		if (frame !== index || !image.isConnected) return;
+		if (available) loadedFrame = index;
+		else failedFrame = index;
+		holdPreviewFrame = false;
+	}
+
+	function playbackError() {
+		pausePlayback();
+		previewUnavailable = true;
+		holdPreviewFrame = false;
+		finishScrub();
+		playError = 'Preview playback is unavailable. You can still step through the indexed frames.';
+	}
+
 	function seekTime(time: number) {
 		if (manifest) seek(framePositionAtTime(manifest.frames, time));
 	}
 
 	function changeRange(next: FishRange) {
 		const previous = frame;
-		range = next;
+		rangeChoice = next;
 		seek(previous);
 		if (frame !== previous) {
 			loadedFrame = -1;
@@ -195,6 +274,7 @@
 			pausePlayback();
 			return;
 		}
+		finishScrub();
 		playError = '';
 		const start = frame === bounds.last ? bounds.first : frame;
 		try {
@@ -240,11 +320,11 @@
 	}
 
 	function place(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
-		if (playing || loadedFrame !== frame) return;
+		if (showPreview || scrubbing || loadedFrame !== frame) return;
 		const box = event.currentTarget.getBoundingClientRect();
 		const x = event.detail ? (event.clientX - box.left) / box.width : 0.5;
 		const y = event.detail ? (event.clientY - box.top) / box.height : 0.5;
-		prompts.push({ frame, x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)), positive: !seeded || include });
+		prompts.push({ frame, x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)), positive: addingInclude });
 		resetResult();
 	}
 
@@ -268,7 +348,7 @@
 	}
 
 	function run(mode: SamMode) {
-		if (!bounds || !seeded || locked) return;
+		if (!bounds || !seeded || locked || scrubbing) return;
 		pausePlayback();
 		const revision = build.revision;
 		const index = frame;
@@ -299,10 +379,12 @@
 	}
 </script>
 
+<svelte:window onpointerup={endSliderDrag} onpointercancel={endSliderDrag} />
+
 <section class="grid gap-4 border-t pt-4" aria-label="Add fish track with SAM 2">
-	<div>
+	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h3 class="font-semibold">Add track manually</h3>
-		<p class="fish-quiet mt-1">Place Include points on the fish and Exclude points on nearby pixels before tracking it.</p>
+		<Button size="sm" variant="outline" disabled={locked} onclick={onClose}>Close</Button>
 	</div>
 	<fieldset class="grid gap-3" disabled={locked}>
 		<legend class="sr-only">Tracking range</legend>
@@ -314,18 +396,31 @@
 				{#if analysis?.motion?.points.length && timestamp !== undefined}
 					<FishMotionChart motion={analysis.motion} intervals={analysis.intervals} count={frameCount}
 						selected={frame} frameTime={timestamp} duration={analysis.duration} {seek} {seekTime}
-						compact frameBounds={bounds} {timeBounds} />
+						compact frameBounds={bounds} {timeBounds} {completedDetectionId} />
 				{/if}
 				{#if motionError}
 					<p class="fish-quiet" role="status">Could not load the motion plot. {motionError}</p>
 				{/if}
-				<div class="relative" style:aspect-ratio={manifest ? `${manifest.width} / ${manifest.height}` : undefined}>
+				<div class="grid gap-2 py-1">
+					<div class="flex flex-wrap gap-2" role="group" aria-label="Point tool">
+						<Button size="sm" variant={addingInclude ? 'secondary' : 'outline'} aria-pressed={addingInclude} disabled={locked} onclick={() => (include = true)}>Include point</Button>
+						<Button size="sm" variant={addingInclude ? 'outline' : 'secondary'} aria-pressed={!addingInclude} disabled={!seeded || locked} onclick={() => (include = false)}>Exclude point</Button>
+						<Button size="sm" variant="ghost" disabled={!framePoints.length || locked || playing || scrubbing} onclick={undo}>Undo last point</Button>
+					</div>
+					<p id={promptHelpId} class="text-sm font-medium">
+						{addingInclude
+							? 'Click or tap the fish in the paused image to place an Include point.'
+							: 'Click or tap near the fish in the paused image to place an Exclude point.'}
+					</p>
+				</div>
+				<div class="relative overflow-hidden rounded-md ring-1 ring-border" style:aspect-ratio={manifest ? `${manifest.width} / ${manifest.height}` : undefined}>
 					{#if manifest}
 						<video bind:this={preview} src={source + '/preview'} preload="metadata" muted playsinline aria-hidden="true"
-							class="absolute inset-0 size-full rounded-md border object-contain" style:visibility={playing ? 'visible' : 'hidden'}
+							class="absolute inset-0 size-full object-contain" style:visibility={showPreview ? 'visible' : 'hidden'}
 							onplay={(event) => {
 								if (event.currentTarget.paused) return;
 								playing = true;
+								holdPreviewFrame = true;
 								loadedFrame = -1;
 								failedFrame = -1;
 							}}
@@ -336,25 +431,26 @@
 								if (!element.requestVideoFrameCallback || (bounds.last < frameCount - 1 &&
 									element.currentTime >= (manifest?.frames[bounds.last]?.time ?? Infinity))) playbackFrame(element, element.currentTime);
 							}}
-							onerror={() => {
-								playing = false;
-								previewUnavailable = true;
-								playError = 'Preview playback is unavailable. You can still step through the indexed frames.';
-							}}></video>
+							onloadeddata={(event) => showScrubFrame(event.currentTarget, event.currentTarget.currentTime)}
+							onseeked={(event) => scrubSeek.seeked(event.currentTarget)}
+							onerror={playbackError}></video>
 					{/if}
-					{#if !playing}
+					{#if !playing && (!scrubbing || !showPreview)}
 						{#if failedFrame === frame}
-							<p class="rounded-md border p-3 text-sm" role="status">The indexed image for this frame is unavailable.</p>
+							<p class="p-3 text-sm" role="status">The indexed image for this frame is unavailable.</p>
 						{:else}
 							{#key frame}
 								{@const index = frame}
-								<button type="button" class="relative block w-full overflow-hidden rounded-md border text-left disabled:cursor-not-allowed"
-									disabled={locked || loadedFrame !== index}
-									aria-label={'Place ' + ((!seeded || include) ? 'include' : 'exclude') + ' point on frame ' + (index + 1)}
+								<button type="button" class="relative block w-full cursor-crosshair text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed"
+									style:visibility={showPreview ? 'hidden' : 'visible'}
+									disabled={locked || scrubbing || showPreview || loadedFrame !== index}
+									aria-label={'Place ' + (addingInclude ? 'include' : 'exclude') + ' point on frame ' + (index + 1)}
+									aria-describedby={promptHelpId}
 									onclick={place}>
 									<img class="block w-full" src={source + '/frames/' + index} alt={'Video frame ' + (index + 1)}
-										onload={() => { if (frame === index) loadedFrame = index; }} onerror={() => { if (frame === index) failedFrame = index; }} />
-									{#if loadedFrame === index}
+										onload={(event) => settleStill(index, event.currentTarget, true)}
+										onerror={(event) => settleStill(index, event.currentTarget, false)} />
+									{#if loadedFrame === index && !scrubbing}
 										{#if mask}
 											<canvas {@attach paintOverlay} class="pointer-events-none absolute inset-0 size-full" aria-hidden="true"></canvas>
 										{/if}
@@ -374,8 +470,9 @@
 						{#if timestamp !== undefined}<span class="fish-quiet">{videoTimestamp(timestamp)}</span>{/if}
 					</span>
 					<input type="range" class="w-full accent-primary dark:accent-sidebar-primary" min={bounds.first} max={bounds.last}
-						value={frame} aria-label="Seek to frame" aria-valuetext={`Frame ${frame + 1} of ${frameCount}`}
-						oninput={(event) => seek(event.currentTarget.valueAsNumber)} />
+						value={sliderFrame} aria-label="Seek to frame" aria-valuetext={`Frame ${sliderFrame + 1} of ${frameCount}`}
+						onpointerdown={beginSliderDrag} oninput={(event) => changeSlider(event.currentTarget.valueAsNumber)}
+						onchange={finishScrub} onblur={finishScrub} />
 				</label>
 				<div class="flex flex-wrap gap-2">
 					<Button size="sm" variant="outline" disabled={!manifest || previewUnavailable || bounds.first === bounds.last}
@@ -396,15 +493,13 @@
 					</div>
 				{/if}
 			</div>
-			<div class="grid content-start gap-3">
-				<div class="flex flex-wrap gap-2" role="group" aria-label="Point tool">
-					<Button variant={include ? 'default' : 'outline'} aria-pressed={include} disabled={locked} onclick={() => (include = true)}>Include point</Button>
-					<Button variant={include ? 'outline' : 'default'} aria-pressed={!include} disabled={!seeded || locked} onclick={() => (include = false)}>Exclude point</Button>
-					<Button variant="ghost" disabled={!framePoints.length || locked || playing} onclick={undo}>Undo last point</Button>
-				</div>
-				<div class="flex flex-wrap gap-2">
-					<Button variant="outline" disabled={!seeded || locked} onclick={() => run('preview')}>Preview this frame</Button>
-					<Button disabled={!seeded || locked} onclick={() => run('propagate')}>Track selected range</Button>
+			<div class="grid content-start gap-4">
+				<div class="grid gap-2">
+					<h4 class="text-sm font-semibold">Track the fish</h4>
+					<div class="flex flex-wrap gap-2">
+						<Button variant="outline" disabled={!seeded || locked || scrubbing} onclick={() => run('preview')}>Preview this frame</Button>
+						<Button disabled={!seeded || locked || scrubbing} onclick={() => run('propagate')}>Track selected range</Button>
+					</div>
 				</div>
 				{#if runningId && tracking}
 					<div class="grid gap-1">
@@ -416,19 +511,18 @@
 				{#if completedId && observed !== null}
 					<p class="fish-quiet" role="status">{observed ? 'Mask found on ' + observed + (observed === 1 ? ' frame.' : ' frames.') : 'No fish mask found. Adjust the points and try again.'}</p>
 				{/if}
-				<label class="grid gap-1.5 text-sm font-medium">
-					Species name (optional)
-					<Input maxlength={140} list="fish-sam-classes" bind:value={species} disabled={locked} />
-				</label>
-				<datalist id="fish-sam-classes">
-					{#each classes as label (label.id)}<option value={label.name}></option>{/each}
-				</datalist>
+				<div class="grid gap-3 border-t pt-4">
+					<label class="grid gap-1.5 text-sm font-medium">
+						Species name (optional)
+						<Input maxlength={140} list="fish-sam-classes" bind:value={species} disabled={locked} />
+					</label>
+					<datalist id="fish-sam-classes">
+						{#each classes as label (label.id)}<option value={label.name}></option>{/each}
+					</datalist>
+					<div><Button disabled={locked || !completedId || !observed || tracking?.mode !== 'propagate'} onclick={add}>Add track</Button></div>
+				</div>
 			</div>
 		</div>
 	{/if}
 	{#if error}<p class="text-sm text-destructive" role="alert">{error}</p>{/if}
-	<div class="flex flex-wrap gap-2">
-		<Button disabled={locked || !completedId || !observed || tracking?.mode !== 'propagate'} onclick={add}>Add track</Button>
-		<Button variant="outline" disabled={locked} onclick={onClose}>Close</Button>
-	</div>
 </section>

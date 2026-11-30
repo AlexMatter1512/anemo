@@ -155,16 +155,14 @@
 <section class="grid min-w-0 gap-2" aria-labelledby={id}>
 	<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
 		<h3 {id} class="text-sm font-medium">Motion signal <span class="font-normal text-muted-foreground">(px²)</span></h3>
-		{#if !compact}
-			<div class="flex gap-3 text-xs text-muted-foreground">
-				<label class="flex items-center gap-1.5">
-					<input type="checkbox" bind:checked={showRaw} class="accent-primary dark:accent-sidebar-primary" /> Raw area
-				</label>
-				<label class="flex items-center gap-1.5">
-					<input type="checkbox" bind:checked={logScale} class="accent-primary dark:accent-sidebar-primary" /> Log scale
-				</label>
-			</div>
-		{/if}
+		<fieldset class="flex gap-3 text-xs text-muted-foreground" aria-label="Motion display options">
+			<label class="flex items-center gap-1.5">
+				<input type="checkbox" bind:checked={showRaw} class="accent-primary dark:accent-sidebar-primary" /> Raw area
+			</label>
+			<label class="flex items-center gap-1.5">
+				<input type="checkbox" bind:checked={logScale} class="accent-primary dark:accent-sidebar-primary" /> Log scale
+			</label>
+		</fieldset>
 	</div>
 	<div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
 		<div class="flex flex-col justify-between py-1 text-right text-[10px] tabular-nums text-muted-foreground" aria-hidden="true">
