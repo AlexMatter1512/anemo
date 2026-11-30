@@ -1,4 +1,4 @@
-"""Dispatch committed video imports from PostgreSQL to Temporal."""
+"""Dispatch committed jobs from PostgreSQL to Temporal."""
 
 import asyncio
 import json
@@ -18,6 +18,7 @@ from project_repository import database
 
 log = logging.getLogger(__name__)
 CONTROL_QUEUE = "studio-control"
+JOB_STEPS = {"import": ["import"], "analysis": ["analysis"]}
 
 
 def _pending_jobs() -> list[DictRow]:
@@ -25,9 +26,10 @@ def _pending_jobs() -> list[DictRow]:
         return db.execute(
             """
             SELECT id, generation, kind, params FROM jobs
-            WHERE kind='import' AND status='queued' AND dispatched=0
+            WHERE kind=ANY(%s) AND status='queued' AND dispatched=0
             ORDER BY created_at NULLS LAST, id LIMIT 32
-            """
+            """,
+            (list(JOB_STEPS),),
         ).fetchall()
 
 
@@ -36,7 +38,7 @@ def _acknowledge(job_id: str, generation: int) -> bool:
         updated = db.execute(
             """
             UPDATE jobs SET dispatched=1
-            WHERE id=%s AND generation=%s AND kind='import' AND status='queued' AND dispatched=0
+            WHERE id=%s AND generation=%s AND status='queued' AND dispatched=0
             """,
             (job_id, generation),
         )
@@ -45,14 +47,15 @@ def _acknowledge(job_id: str, generation: int) -> bool:
 
 async def _dispatch_job(client: Client, job: DictRow) -> None:
     job_id, generation = job["id"], job["generation"]
+    kind = job["kind"]
     workflow_id = f"studio-{job_id}-{generation}"
     try:
         params = json.loads(job["params"])
     except (TypeError, ValueError):
-        log.error("Invalid import job parameters job_id=%s generation=%s", job_id, generation)
+        log.error("Invalid job parameters job_id=%s generation=%s kind=%s", job_id, generation, kind)
         return
 
-    spec = {"id": job_id, "generation": generation, "kind": job["kind"], "params": params, "steps": ["import"]}
+    spec = {"id": job_id, "generation": generation, "kind": kind, "params": params, "steps": JOB_STEPS[kind]}
     outcome = "started"
     try:
         await client.start_workflow(
@@ -64,8 +67,8 @@ async def _dispatch_job(client: Client, job: DictRow) -> None:
 
     acknowledged = await asyncio.to_thread(_acknowledge, job_id, generation)
     log.info(
-        "Import dispatch processed job_id=%s generation=%s workflow_id=%s outcome=%s acknowledged=%s",
-        job_id, generation, workflow_id, outcome, acknowledged,
+        "Job dispatch processed job_id=%s generation=%s kind=%s workflow_id=%s outcome=%s acknowledged=%s",
+        job_id, generation, kind, workflow_id, outcome, acknowledged,
     )
 
 
@@ -73,7 +76,7 @@ async def dispatch_loop() -> None:
     address = os.environ.get("TEMPORAL_ADDRESS") or "127.0.0.1:7233"
     namespace = os.environ.get("TEMPORAL_NAMESPACE") or "default"
     client = None
-    log.info("Import dispatcher started namespace=%s task_queue=%s", namespace, CONTROL_QUEUE)
+    log.info("Job dispatcher started namespace=%s task_queue=%s", namespace, CONTROL_QUEUE)
     while True:
         delay = 0.4
         try:
@@ -86,12 +89,12 @@ async def dispatch_loop() -> None:
                     await _dispatch_job(client, job)
         except psycopg.Error as error:
             delay = 3
-            log.warning("Import dispatcher database request failed sqlstate=%s error_type=%s",
+            log.warning("Job dispatcher database request failed sqlstate=%s error_type=%s",
                         error.sqlstate, type(error).__name__)
         except (RPCError, OSError, RuntimeError, ValueError) as error:
             delay = 3
             client = None
             status = error.status.name if isinstance(error, RPCError) else None
-            log.warning("Import dispatcher Temporal request failed rpc_status=%s error_type=%s",
+            log.warning("Job dispatcher Temporal request failed rpc_status=%s error_type=%s",
                         status, type(error).__name__)
         await asyncio.sleep(delay)

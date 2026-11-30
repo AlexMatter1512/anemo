@@ -2,12 +2,58 @@
 
 import json
 
+from shared import azure_storage
 from shared import store as s
+
+
+def _analyze_azure(params, out, report, *, connection):
+    import cv2
+    import numpy as np
+
+    from .assets import builtin_checkpoint
+    from .detection import analyze_indexed_frames
+
+    media_key = params["media"]
+    selected = params["checkpoint"]
+    ancestors = params.get("ancestor_checkpoints", [])
+    with azure_storage.artifact_container(connection=connection) as container:
+        def load_frames():
+            return json.loads(azure_storage.read_bytes(f"{media_key}/manifest.json", container=container))["frames"]
+
+        def read_frame(index):
+            data = azure_storage.read_bytes(f"{media_key}/frames/{index:06d}.jpg", container=container)
+            pixels = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR) if data else None
+            if pixels is None:
+                raise ValueError(f"Could not decode indexed frame {index}.")
+            return pixels
+
+        checkpoints = {}
+        for key in dict.fromkeys([selected, *ancestors]):
+            if key is None:
+                continue
+            path = out / "checkpoints" / f"{len(checkpoints)}.pt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                azure_storage.download_file(key, path, container=container)
+            except FileNotFoundError:
+                path = builtin_checkpoint(key)
+                if path is None:
+                    raise
+            checkpoints[key] = str(path)
+
+        return analyze_indexed_frames(
+            load_frames, read_frame, checkpoints.get(selected), params["confidence"], out, report,
+            ancestor_checkpoints=[checkpoints[key] for key in ancestors],
+        )
 
 
 def execute(spec, out, report):
     step, params = spec["step"], spec["params"]
     if step == "analysis":
+        connection = azure_storage.connection_string()
+        if connection:
+            return _analyze_azure(params, out, report, connection=connection)
+
         from .detection import analyze_video
 
         return analyze_video(

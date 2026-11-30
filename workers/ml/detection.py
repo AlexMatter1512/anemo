@@ -59,11 +59,18 @@ def _detections(result) -> list[dict]:
 
 def predict_indexed_frames(model, checkpoint, media, frames, confidence, used_devices, report, *, input_size=None):
     """Yield raw Ultralytics results on indexed frames, falling back to CPU on accelerator errors."""
+    return _predict_frames(
+        model, checkpoint, frames, lambda index: str(media / "frames" / f"{index:06d}.jpg"),
+        confidence, used_devices, report, input_size=input_size,
+    )
+
+
+def _predict_frames(model, checkpoint, frames, load_input, confidence, used_devices, report, *, input_size=None):
     device = _device()
     size = {} if input_size is None else {"imgsz": input_size}
     for offset in range(0, len(frames), 4):
         batch = frames[offset:offset + 4]
-        images = [str(media / "frames" / f"{f['index']:06d}.jpg") for f in batch]
+        images = [load_input(frame["index"]) for frame in batch]
         try:
             results = model.predict(images, conf=confidence, device=device, verbose=False, **size)
         except (RuntimeError, NotImplementedError) as exc:
@@ -130,13 +137,13 @@ def _merge_detections(frame_results, names, mappings):
     return kept
 
 
-def _megafish_predictions(media, frames, confidence, report):
+def _megafish_predictions(read_frame, frames, confidence, report):
     """Convert the specialized detector's pixel boxes into the video player's normalized boxes."""
     from .fish_detector import FishDetector
 
     detector = FishDetector()
     for done, item in enumerate(frames, 1):
-        frame = read_indexed_frame(media, item["index"])
+        frame = read_frame(item["index"])
         height, width = frame.shape[:2]
         boxes, scores = detector.predict(frame, confidence)
         yield [
@@ -150,9 +157,21 @@ def _megafish_predictions(media, frames, confidence, report):
 def analyze_video(media: Path, checkpoint: str | None, confidence: float, out: Path, report: Progress,
                   *, ancestor_checkpoints: list[str] | None = None) -> dict:
     """Predict with YOLO checkpoints, or with pinned MegaFish ONNX weights when checkpoint is None."""
+    return analyze_indexed_frames(
+        lambda: json.loads((media / "manifest.json").read_text(encoding="utf-8"))["frames"],
+        lambda index: read_indexed_frame(media, index),
+        checkpoint, confidence, out, report, ancestor_checkpoints=ancestor_checkpoints,
+        load_yolo_input=lambda index: str(media / "frames" / f"{index:06d}.jpg"),
+    )
+
+
+def analyze_indexed_frames(load_frames, read_frame, checkpoint: str | None, confidence: float,
+                           out: Path, report: Progress, *, ancestor_checkpoints: list[str] | None = None,
+                           load_yolo_input=None) -> dict:
+    """Run detection on indexed frames loaded from disk or decoded from object storage."""
     if not math.isfinite(confidence) or not 0 <= confidence <= 1:
         raise ValueError("Confidence must be between zero and one.")
-    frames = json.loads((media / "manifest.json").read_text(encoding="utf-8"))["frames"]
+    frames = load_frames()
     if not frames:
         raise ValueError("The selected video contains no prepared frames.")
     checkpoints = list(dict.fromkeys([checkpoint, *(ancestor_checkpoints or [])]))
@@ -175,12 +194,12 @@ def analyze_video(media: Path, checkpoint: str | None, confidence: float, out: P
             if path is None:
                 source_names.append({0: "fish"})
                 used_devices.add("cpu")
-                predictions = _megafish_predictions(media, frames, confidence, stage_progress)
+                predictions = _megafish_predictions(read_frame, frames, confidence, stage_progress)
             else:
                 model = _load_model(path)
                 source_names.append(dict(model.names))
-                predictions = map(_detections, predict_indexed_frames(
-                    model, path, media, frames, confidence, used_devices, stage_progress))
+                predictions = map(_detections, _predict_frames(
+                    model, path, frames, load_yolo_input or read_frame, confidence, used_devices, stage_progress))
                 del model
             if combined:
                 # Process one checkpoint at a time. GPU memory and RAM usage stay

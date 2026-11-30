@@ -38,11 +38,11 @@ async def compute(spec: dict) -> dict[str, str]:
     step = spec["step"]
     base = f"jobs/{spec['id']}/{spec['generation']}"
     key = f"{base}/{step}-{info.attempt}-{store.uid()}"
-    azure_import = role == "cpu" and step == "import" and bool(azure_storage.connection_string())
-    workspace = TemporaryDirectory(prefix="anemo-import-") if azure_import else nullcontext(store.artifact(key))
+    azure_compute = bool(azure_storage.compute_connection(role, step))
+    workspace = TemporaryDirectory(prefix=f"anemo-{step}-") if azure_compute else nullcontext(store.artifact(key))
     with workspace as location:
         folder = Path(location)
-        if not azure_import:
+        if not azure_compute:
             folder.mkdir(parents=True)
         request = folder / "request.json"
         request.write_text(json.dumps({**spec, "key": key, "base": base, "worker_pid": os.getpid()}))
@@ -77,7 +77,7 @@ async def compute(spec: dict) -> dict[str, str]:
                 raise ApplicationError(failure["message"], non_retryable=failure["permanent"])
             raise ApplicationError(f"Worker process exited with code {process.returncode}")
 
-    if azure_import:
+    if azure_compute:
         activity.logger.info("Compute completed step=%s storage=azure result_key=%s", step, key)
         return {"key": key, "storage": "azure"}
     activity.logger.info("Compute completed step=%s storage=local", step)

@@ -22,6 +22,12 @@ def connection_string() -> str | None:
     return os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
 
 
+def compute_connection(role: str, step: str) -> str | None:
+    if (role, step) in {("cpu", "import"), ("ml", "analysis")}:
+        return connection_string()
+    return None
+
+
 def _container_name() -> str:
     return os.environ.get("STUDIO_AZURE_CONTAINER") or "anemo"
 
@@ -72,6 +78,26 @@ def _service(connection: str) -> BlobServiceClient:
         raise ValueError("Invalid Azure Blob Storage configuration.") from None
 
 
+@contextmanager
+def artifact_container(*, connection: str) -> Iterator[ContainerClient]:
+    with _storage_errors("open"), _service(connection) as service:
+        yield service.get_container_client(_container_name())
+
+
+def read_bytes(key: str, *, container: ContainerClient) -> bytes:
+    _validate_key(key)
+    with _storage_errors("read"):
+        return container.download_blob(key, max_concurrency=1).readall()
+
+
+def download_file(key: str, destination: Path, *, container: ContainerClient) -> None:
+    _validate_key(key)
+    with _storage_errors("read"):
+        transfer = container.download_blob(key, max_concurrency=1)
+        with destination.open("wb") as stream:
+            transfer.readinto(stream)
+
+
 def _upload(
     container: ContainerClient, key: str, data: bytes | BinaryIO, content_type: str, *, overwrite: bool = False,
 ) -> None:
@@ -112,4 +138,14 @@ def upload_import(out: Path, key: str, summary: dict, *, connection: str) -> Non
             name = f"frames/{index:06d}.jpg"
             with (out / name).open("rb") as source:
                 _upload(container, f"{key}/{name}", source, "image/jpeg")
+        _upload(container, f"{key}/summary.json", summary_data, "application/json")
+
+
+def upload_analysis(out: Path, key: str, summary: dict, *, connection: str) -> None:
+    _validate_key(key)
+    summary_data = _json_bytes(summary)
+    with _storage_errors("upload"), _service(connection) as service:
+        container = service.get_container_client(_container_name())
+        with (out / "results.json").open("rb") as source:
+            _upload(container, f"{key}/results.json", source, "application/json")
         _upload(container, f"{key}/summary.json", summary_data, "application/json")

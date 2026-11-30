@@ -4,12 +4,14 @@ import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from dispatch import dispatch_loop
-from project_repository import initialize_database
+from project_repository import ProjectProblem, initialize_database
 from routers.projects import router as projects_router
+from routers.runs import router as runs_router
 from routers.videos import router as videos_router
 
 
@@ -38,12 +40,18 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Anemo Studio", lifespan=lifespan)
 
 
+@app.exception_handler(ProjectProblem)
+async def project_problem(_request: Request, error: ProjectProblem) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status_code=error.status)
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 app.include_router(projects_router)
+app.include_router(runs_router)
 app.include_router(videos_router)
 
 web_build = Path(__file__).resolve().parents[1] / "web" / "build"

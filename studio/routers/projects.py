@@ -1,11 +1,14 @@
+import logging
 from typing import Annotated
 
-from fastapi import APIRouter
+import psycopg
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StringConstraints
 
 import project_repository
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class ProjectCreate(BaseModel):
@@ -27,3 +30,12 @@ def list_projects() -> list[Project]:
 def create_project(body: ProjectCreate) -> Project:
     record = project_repository.create_project(body.name)
     return Project(**record)
+
+
+@router.get("/api/projects/{project_id}")
+def get_project(project_id: str) -> dict:
+    try:
+        return project_repository.project_detail(project_id)
+    except psycopg.Error:
+        logger.warning("Project details unavailable project_id=%r", project_id)
+        raise HTTPException(503, "Could not read the project.") from None

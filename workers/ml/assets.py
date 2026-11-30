@@ -1,11 +1,19 @@
 """Install the official, checksum-verified base checkpoints."""
 
 import hashlib
+import os
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from shared.store import artifact
+
+
+YOLO_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
+YOLO_WEIGHTS = {
+    "yolo26n.pt": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef",
+    "yolo26s.pt": "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+}
 
 
 def sha(path):
@@ -30,13 +38,19 @@ def download(url, path, digest):
         temp.unlink(missing_ok=True)
 
 
+def builtin_checkpoint(key: str) -> Path | None:
+    name = key.removeprefix("models/")
+    if key != f"models/{name}" or name not in YOLO_WEIGHTS:
+        return None
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "anemo"
+    path = cache / name
+    download(YOLO_URL + name, path, YOLO_WEIGHTS[name])
+    return path
+
+
 def main():
-    yolo = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
-    for name, digest in (
-        ("yolo26n.pt", "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"),
-        ("yolo26s.pt", "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b"),
-    ):
-        download(yolo + name, artifact(f"models/{name}"), digest)
+    for name, digest in YOLO_WEIGHTS.items():
+        download(YOLO_URL + name, artifact(f"models/{name}"), digest)
     download(
         "https://huggingface.co/facebook/sam2.1-hiera-tiny/resolve/main/sam2.1_hiera_tiny.pt",
         artifact("models/sam2.1_hiera_tiny.pt"),

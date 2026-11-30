@@ -25,6 +25,7 @@ START_MESSAGES = {
     "fish_identify": "Identifying fish crops",
     "fish_identify_track": "Identifying fish track",
 }
+UPLOAD_MESSAGES = {"import": "Uploading video artifacts", "analysis": "Publishing analysis results"}
 
 
 def _watch_worker(pid: int) -> None:
@@ -37,7 +38,7 @@ def _watch_worker(pid: int) -> None:
 def run(role: str, request: Path) -> int:
     spec = json.loads(request.read_text())
     step, key, base = spec["step"], spec["key"], spec["base"]
-    connection = azure_storage.connection_string() if role == "cpu" and step == "import" else None
+    connection = azure_storage.compute_connection(role, step)
     if step in {"analysis", "train", "fish_search"}:
         os.environ["ULTRALYTICS_SAFE_LOAD"] = "true"
         os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
@@ -57,7 +58,7 @@ def run(role: str, request: Path) -> int:
             progress = 0.1 + 0.9 * progress
         progress_key = f"{base}/progress.json"
         if connection:
-            message = "Uploading video artifacts" if progress == 1 else message
+            message = UPLOAD_MESSAGES[step] if progress == 1 else message
             azure_storage.write_json(
                 progress_key,
                 {"progress": 0.9 * progress, "message": message, "status": "running", "step": step},
@@ -75,8 +76,10 @@ def run(role: str, request: Path) -> int:
             from ml.compute import execute
 
         summary = execute(spec, request.parent, report)
-        if connection:
+        if connection and step == "import":
             azure_storage.upload_import(request.parent, key, summary, connection=connection)
+        elif connection:
+            azure_storage.upload_analysis(request.parent, key, summary, connection=connection)
         else:
             store.write_json(f"{key}/summary.json", summary)
         if step == "export":
