@@ -153,7 +153,9 @@ class AuthGate:
         async def send_private(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                headers["Cache-Control"] = "private, no-store"
+                directives = headers.get("Cache-Control", "").lower().split(",")
+                no_transform = any(directive.strip() == "no-transform" for directive in directives)
+                headers["Cache-Control"] = "private, no-store, no-transform" if no_transform else "private, no-store"
                 if auth_path:
                     # Preserve Origin on same-origin form submissions for the check below.
                     headers["Referrer-Policy"] = "same-origin"

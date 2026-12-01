@@ -85,8 +85,13 @@ def used_today(db, user_id: str) -> int:
 
 def choices(user_id: str) -> dict:
     with database() as db:
+        models = configuration.allowed_models(db, user_id)
+        for model in models:
+            efforts = configuration.reasoning_efforts(model["provider"], model["model"])
+            if efforts:
+                model["reasoning_efforts"] = efforts
         return {
-            "models": configuration.allowed_models(db, user_id),
+            "models": models,
             "daily_limit": configuration.daily_limit(db, user_id),
             "used_today": used_today(db, user_id),
         }
@@ -191,7 +196,7 @@ def save_activity(user_id: str, chat_id: str, turn_id: str, activity: dict) -> N
                        user_id, chat_id, turn_id, error.sqlstate)
 
 
-def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
+def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effort: str = ""):
     with database(write=True) as db:
         chat = _chat(db, user_id, chat_id)
         project_id, provider, model = chat["project_id"], chat["provider"], chat["model"]
@@ -208,6 +213,8 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
             if (previous.pop("chat_id"), previous["prompt"]) != (chat_id, prompt):
                 raise Problem(409, "That request ID has already been used.")
             return previous, chat, None
+        if reasoning_effort and reasoning_effort not in configuration.reasoning_efforts(provider, model):
+            raise Problem(422, "This model does not support the selected thinking effort.")
         if db.execute(
             "SELECT 1 FROM studio_agent_turns WHERE user_id = %s AND status = 'running' LIMIT 1", (user_id,),
         ).fetchone():

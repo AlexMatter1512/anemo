@@ -1,11 +1,18 @@
 """Signed-in user's project agent conversation."""
 
+import asyncio
+import json
 import logging
+from collections.abc import Callable
+from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, StringConstraints, field_validator
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+from starlette.concurrency import run_in_threadpool
 
 import agent_chat
 import agent_configuration
@@ -13,6 +20,8 @@ import agent_repository
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+running_turns: set[asyncio.Task] = set()
+ToolName = Literal["list_videos", "motion_intervals", "inspect_frame", "inspect_frame_range"]
 
 
 class ChatModel(BaseModel):
@@ -27,6 +36,8 @@ class ChatCreate(ChatModel):
 class AgentRequest(BaseModel):
     request_id: UUID
     prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    tools: Annotated[list[ToolName], Field(max_length=4)] | None = None
+    reasoning_effort: Literal["", "low", "medium", "high"] = ""
 
     @field_validator("prompt")
     @classmethod
@@ -67,21 +78,42 @@ def turn_progress(request: Request, chat_id: str, request_id: UUID) -> dict:
     return {"turn": agent_repository.turn_progress(request.state.user.id, chat_id, str(request_id))}
 
 
-@router.post("/api/agent/chats/{chat_id}/turns")
-def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
-    user_id = request.state.user.id
-    turn, chat, reservation = agent_repository.begin(user_id, chat_id, str(body.request_id), body.prompt)
+def _send(user_id: str, chat_id: str, body: AgentRequest, prepared: tuple,
+          emit: Callable[[dict], None] | None = None) -> dict:
+    turn, chat, reservation = prepared
     if reservation is None:
         return {"turn": turn, "chat": chat}
     (key, system_prompt), recent, round_limit = reservation
+    activity = turn["activity"]
+    partial_answer = ""
+    last_text_at = 0.0
+
+    def publish():
+        if emit is not None:
+            emit({"turn": {**turn, "answer": partial_answer, "activity": activity}})
+
+    def report(next_activity: dict):
+        nonlocal activity
+        activity = next_activity
+        agent_repository.save_activity(user_id, chat_id, turn["id"], activity)
+        publish()
+
+    def on_text(answer: str):
+        nonlocal partial_answer, last_text_at
+        partial_answer = answer
+        now = monotonic()
+        if not answer or now - last_text_at >= 0.05:
+            last_text_at = now
+            publish()
+
     status = "complete"
     try:
         answer, citations = agent_chat.respond(
             project_id=chat["project_id"], project_name=chat["project_name"],
             provider=turn["provider"], model=turn["model"],
             key=key, system_prompt=system_prompt, recent=recent, prompt=body.prompt, turn_id=turn["id"],
-            round_limit=round_limit,
-            report=lambda activity: agent_repository.save_activity(user_id, chat_id, turn["id"], activity),
+            round_limit=round_limit, enabled_tools=body.tools, reasoning_effort=body.reasoning_effort,
+            report=report, on_text=on_text if emit is not None else None,
         )
     except agent_chat.ProviderProblem as error:
         status, answer, citations = "failed", str(error), []
@@ -91,3 +123,71 @@ def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
         status, answer, citations = "failed", "The agent request failed. Try again.", []
     turn, chat = agent_repository.finish(user_id, chat_id, turn["id"], status, answer, citations)
     return {"turn": turn, "chat": chat}
+
+
+@router.post("/api/agent/chats/{chat_id}/turns")
+def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
+    user_id = request.state.user.id
+    prepared = agent_repository.begin(user_id, chat_id, str(body.request_id), body.prompt, body.reasoning_effort)
+    return _send(user_id, chat_id, body, prepared)
+
+
+@router.post("/api/agent/chats/{chat_id}/turns/stream")
+async def stream_turn(request: Request, chat_id: str, body: AgentRequest) -> StreamingResponse:
+    user_id = request.state.user.id
+    prepared = await run_in_threadpool(
+        agent_repository.begin, user_id, chat_id, str(body.request_id), body.prompt, body.reasoning_effort,
+    )
+    turn, chat, reservation = prepared
+    queue: asyncio.Queue[tuple[str, bool]] = asyncio.Queue(maxsize=1)
+    loop = asyncio.get_running_loop()
+    closed = False
+
+    def encode(payload: dict) -> str:
+        return json.dumps(jsonable_encoder(payload), separators=(",", ":")) + "\n"
+
+    def offer(record: str, done: bool):
+        if not closed:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait((record, done))
+
+    def emit(payload: dict):
+        loop.call_soon_threadsafe(offer, encode(payload), False)
+
+    async def finish():
+        try:
+            result = await run_in_threadpool(_send, user_id, chat_id, body, prepared, emit)
+        except Exception as error:
+            logger.error("Agent stream failed user_id=%s chat_id=%s turn_id=%s error_type=%s",
+                         user_id, chat_id, turn["id"], type(error).__name__)
+            result = {"error": "The connection to the agent was interrupted. Try again."}
+        offer(encode(result), True)
+
+    if reservation is not None:
+        task = asyncio.create_task(finish())
+        running_turns.add(task)
+        task.add_done_callback(running_turns.discard)
+
+    async def records():
+        nonlocal closed
+        try:
+            yield encode({"turn": turn, "chat": chat, "replay": reservation is None})
+            if reservation is None:
+                return
+            while True:
+                try:
+                    record, done = await asyncio.wait_for(queue.get(), timeout=12)
+                except TimeoutError:
+                    yield "\n"
+                    continue
+                yield record
+                if done:
+                    return
+        finally:
+            closed = True
+
+    return StreamingResponse(
+        records(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no"},
+    )

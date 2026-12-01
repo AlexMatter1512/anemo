@@ -197,6 +197,29 @@ def allowed_models(db, user_id: str) -> list[dict[str, str]]:
     """, (user_id,)).fetchall()
 
 
+def reasoning_efforts(provider: str, model: str) -> list[str]:
+    model = model.removeprefix("models/")
+    if provider == "gemini":
+        if model.startswith("gemini-2.5") and not any(
+            variant in model for variant in ("image", "tts", "audio")
+        ):
+            return ["low", "medium", "high"]
+        if re.match(r"gemini-3(?:\.\d+)?-pro(?:-|$)", model):
+            return ["low", "high"]
+        if re.match(r"gemini-(?:3(?:\.\d+)?|4)-(?:flash|neon|hydrogen)(?:-|$)", model) and not any(
+            variant in model for variant in ("image", "tts", "audio")
+        ):
+            return ["low", "medium", "high"]
+    if provider == "openai":
+        if model in {"o1", "o1-2024-12-17", "o3", "o4-mini"} or re.match(r"(?:o3|o4-mini)-\d", model):
+            return ["low", "medium", "high"]
+        if re.match(r"gpt-[56](?:[.\-]|$)", model) and not any(
+            variant in model for variant in ("chat", "pro", "audio")
+        ):
+            return ["low", "medium", "high"]
+    return []
+
+
 def daily_limit(db, user_id: str) -> int:
     row = db.execute("SELECT daily_limit FROM studio_agent_user_limits WHERE user_id = %s", (user_id,)).fetchone()
     return row["daily_limit"] if row is not None else DEFAULT_DAILY_LIMIT
