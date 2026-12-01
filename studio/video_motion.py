@@ -1,6 +1,7 @@
 """Start and read motion analysis independently of fish dataset builds."""
 
 from anemo_domain import store
+from anemo_domain.fish_steps import saved_motion_runs
 
 
 def _ready_video(db, video_id: str) -> dict:
@@ -26,12 +27,7 @@ def queue(video_id: str, *, user_id: str) -> dict:
 
 
 def latest_motion_run(db, video_id: str) -> dict | None:
-    return db.execute(
-        """SELECT id, result_key FROM jobs WHERE video_id=%s AND kind IN ('video_motion','fish_motion')
-           AND status='completed' AND result_key IS NOT NULL
-           ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1""",
-        (video_id,),
-    ).fetchone()
+    return saved_motion_runs(db, video_id, limit=1).fetchone()
 
 
 def timeline(video_id: str) -> dict | None:

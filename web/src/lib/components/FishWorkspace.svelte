@@ -134,6 +134,10 @@
 		mode = 'detect';
 	}
 
+	async function runMotion() {
+		if (await save('/motion')) mode = null;
+	}
+
 	async function detect(event: SubmitEvent) {
 		event.preventDefault();
 		if (!bounds || !confidence || (sample && !fps)) return;
@@ -226,7 +230,7 @@
 				<h2 class="font-semibold">Analyze motion</h2>
 				<p class="fish-quiet">Rank the busiest parts of this video to choose where to look for fish.</p>
 				<div class="flex flex-wrap gap-2">
-					<Button disabled={busy} onclick={() => save('/motion')}>Analyze motion</Button>
+					<Button disabled={busy} onclick={runMotion}>Analyze motion</Button>
 					<Button variant="outline" disabled={busy} onclick={() => save('/motion', { skip: true })}>Skip motion analysis</Button>
 				</div>
 			</section>
@@ -245,7 +249,9 @@
 							<Button disabled={busy || !frameCount} onclick={startDetection}>Run fish detection</Button>
 							<Button variant="outline" disabled={busy || !frameCount} onclick={() => (mode = 'sam')}>Add track manually</Button>
 							{#if build.motion_state === 'skipped'}
-								<Button variant="ghost" disabled={busy} onclick={() => save('/motion')}>Analyze motion</Button>
+								<Button variant="ghost" disabled={busy} onclick={runMotion}>Analyze motion</Button>
+							{:else if build.workflow === 'guided' && build.motion_state === 'completed'}
+								<Button variant="ghost" disabled={busy} onclick={runMotion}>Run motion analysis again</Button>
 							{/if}
 						</div>
 					</div>

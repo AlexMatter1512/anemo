@@ -94,6 +94,7 @@ export type FishTrack = {
 export type FishBuildDetail = FishBuild & {
 	workflow?: 'guided' | 'automatic';
 	motion_state?: 'pending' | 'skipped' | 'completed';
+	motion_reused?: boolean;
 	intervals?: MotionInterval[];
 	detection_runs?: {
 		job_id: string;

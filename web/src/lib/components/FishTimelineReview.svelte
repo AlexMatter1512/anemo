@@ -331,6 +331,9 @@
 			</div>
 		{/if}
 		<div class="grid min-w-0 content-start gap-4">
+			{#if build.motion_reused}
+				<p class="fish-quiet">Using saved motion analysis.</p>
+			{/if}
 			{#if motion?.points.length && count}
 				<FishMotionChart {motion} {intervals} {count} selected={sliderFrame} frameTime={chartTime} {seek} {seekTime}
 					duration={analysis?.duration ?? video.duration ?? 0} {completedDetectionId} />
