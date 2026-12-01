@@ -26,9 +26,9 @@ Files are persisted using Azure blob storage, metadata is persisted on a postgre
 
 > Use any stack and any tools you like.
 
-The frontend is written using [SvelteKit](https://svelte.dev/docs/kit/introduction) and compiled as an installable PWA and served by the backend
-The backend is written in python with [FastAPI](https://fastapi.tiangolo.com/)
-The jobs are handled by [Temporal](https://temporal.io/), with workers written in python too
+The frontend is written using [SvelteKit](https://svelte.dev/docs/kit/introduction) and compiled as an installable PWA and served by the backend.
+The backend is written in python with [FastAPI](https://fastapi.tiangolo.com/.
+The jobs are handled by [Temporal](https://temporal.io/), with workers written in python too.
 
 > ## Be creative
 >
@@ -48,7 +48,7 @@ Click a fish in a paused frame and SAM 2 previews a mask. You can then have it f
 
 > - [x] **Name it once.** Group similar-looking fish so the biologist labels a group, not every single fish.
 
-Detections of the same fish are linked into a track. BioCLIP 2 suggests a species from selected crops, and one confirmed label covers the whole track.
+Detections of the same fish are linked into a track and multiple tracks can be merged together. BioCLIP 2 suggests a species from selected crops, and one confirmed label covers the whole track.
 
 # The info
 
@@ -68,7 +68,7 @@ So i felt like, stopping at a simple "upload and wait" page would not really acc
 
 > how the ML or algorithm part works, and where it fails
 
-![](labeling_scheme.jpg)
+<img src="docs/labeling_scheme.jpg" alt="drawing" width="50%"/>
 
 ### Phase 1 - Motion detection
 
