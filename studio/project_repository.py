@@ -13,6 +13,16 @@ from psycopg.rows import DictRow
 from model_catalog import BUILTIN_IDS, BUILTIN_MODELS, MEGAFISH_ID, default_analysis_scope
 
 
+_SAVED_VIDEO_RUNS = """
+    SELECT video_id, bool_or(kind IN ('video_motion','fish_motion')) AS has_motion_analysis,
+           bool_or(kind IN ('analysis','fish_detect','fish_search')) AS has_detection
+    FROM jobs
+    WHERE project_id=%(project_id)s AND video_id IS NOT NULL
+      AND status='completed' AND result_key IS NOT NULL
+    GROUP BY video_id
+"""
+
+
 def list_projects() -> list[dict[str, str]]:
     with database() as db:
         return db.execute(
@@ -48,7 +58,8 @@ def list_videos(project_id: str) -> list[DictRow] | None:
 
 def _project_videos(db: psycopg.Connection[DictRow], project_id: str) -> list[DictRow]:
     return db.execute(
-        """
+        f"""
+        WITH saved_runs AS ({_SAVED_VIDEO_RUNS})
         SELECT video.id, video.project_id, video.name, video.status, video.width, video.height,
                video.frame_count, video.duration, video.created_at, import_job.id AS job_id, import_job.error,
                COALESCE(saved_runs.has_motion_analysis, false) AS has_motion_analysis,
@@ -59,17 +70,37 @@ def _project_videos(db: psycopg.Connection[DictRow], project_id: str) -> list[Di
             WHERE video_id=video.id AND project_id=video.project_id AND kind='import'
             ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1
         ) AS import_job ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT bool_or(kind IN ('video_motion','fish_motion')) AS has_motion_analysis,
-                   bool_or(kind IN ('analysis','fish_detect','fish_search')) AS has_detection
-            FROM jobs WHERE video_id=video.id AND project_id=video.project_id
-              AND status='completed' AND result_key IS NOT NULL
-        ) AS saved_runs ON TRUE
-        WHERE video.project_id=%s
+        LEFT JOIN saved_runs ON saved_runs.video_id=video.id
+        WHERE video.project_id=%(project_id)s
         ORDER BY video.created_at DESC NULLS LAST, video.id DESC
         """,
-        (project_id,),
+        {"project_id": project_id},
     ).fetchall()
+
+
+def video_inventory(project_id: str, offset: int, limit: int) -> dict:
+    with database() as db:
+        return db.execute(
+            f"""
+            WITH saved_runs AS ({_SAVED_VIDEO_RUNS}),
+                 listed AS (
+                     SELECT video.id, video.name, video.status, video.frame_count, video.duration, video.created_at,
+                            COALESCE(saved_runs.has_motion_analysis, false) AS has_motion_analysis
+                     FROM videos AS video
+                     LEFT JOIN saved_runs ON saved_runs.video_id=video.id
+                     WHERE video.project_id=%(project_id)s
+                 )
+            SELECT count(*) AS total_videos,
+                   count(*) FILTER (WHERE has_motion_analysis) AS videos_with_motion_analysis,
+                   ARRAY(SELECT row_to_json(page) FROM (
+                       SELECT id, name, status, frame_count, duration, has_motion_analysis
+                       FROM listed ORDER BY created_at DESC NULLS LAST, id DESC
+                       LIMIT %(limit)s OFFSET %(offset)s
+                   ) AS page) AS videos
+            FROM listed
+            """,
+            {"project_id": project_id, "limit": limit, "offset": offset},
+        ).fetchone()
 
 
 @lru_cache(maxsize=256)

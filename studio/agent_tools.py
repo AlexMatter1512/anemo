@@ -14,6 +14,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import azure_storage
+import project_repository
 import video_motion
 
 logger = logging.getLogger(__name__)
@@ -50,8 +51,10 @@ class FrameRange(VideoArgument):
 
 
 SPECS = {
-    "list_videos": (VideoList, "List videos in the current project, including preparation status and duration. "
-                                "Continue with next_offset if needed."),
+    "list_videos": (VideoList, "List videos in the current project, including preparation status, duration, and "
+                                "has_motion_analysis. total_videos and videos_with_motion_analysis count the entire "
+                                "project, including completed motion analyses with zero detected intervals. "
+                                "Use next_offset only when you need more video names or IDs."),
     "motion_intervals": (Motion, "Read the highest-ranked saved motion intervals in a video. "
                                  "Motion can guide inspection but cannot identify a species."),
     "inspect_frame": (ExactFrame, "See the JPEG and exact presentation timestamp at one zero-based frame index."),
@@ -146,16 +149,9 @@ class ProjectTools:
             return {"error": "A stored video artifact could not be read."}, []
 
     def list_videos(self, offset: int) -> dict:
-        with database() as db:
-            videos = db.execute(
-                """SELECT id, name, status, frame_count, duration FROM videos WHERE project_id = %s
-                   ORDER BY created_at DESC NULLS LAST, id DESC LIMIT %s OFFSET %s""",
-                (self.project_id, VIDEO_PAGE_SIZE + 1, offset),
-            ).fetchall()
-        return {
-            "videos": videos[:VIDEO_PAGE_SIZE],
-            "next_offset": offset + VIDEO_PAGE_SIZE if len(videos) > VIDEO_PAGE_SIZE else None,
-        }
+        inventory = project_repository.video_inventory(self.project_id, offset, VIDEO_PAGE_SIZE)
+        next_offset = offset + VIDEO_PAGE_SIZE
+        return {**inventory, "next_offset": next_offset if next_offset < inventory["total_videos"] else None}
 
     def _video(self, video_id: str) -> dict:
         with database() as db:
