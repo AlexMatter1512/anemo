@@ -7,12 +7,20 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 
 	type ProviderId = 'openai' | 'gemini';
-	type Provider = { id: ProviderId; label: string; has_key: boolean; models: string[] };
-	type Settings = { system_prompt: string; encryption_ready: boolean; max_models: number; providers: Provider[] };
+	type Provider = { id: ProviderId; label: string; has_key: boolean; models: string[]; round_limits: Record<string, number> };
+	type Settings = {
+		system_prompt: string;
+		encryption_ready: boolean;
+		max_models: number;
+		default_round_limit: number;
+		max_round_limit: number;
+		providers: Provider[];
+	};
 	type ProviderDraft = Omit<Provider, 'models'> & {
 		apiKey: string;
 		saved: string[];
 		selected: string[];
+		savedRoundLimits: Record<string, number>;
 		catalog: string[];
 		search: string;
 		discovering: boolean;
@@ -23,7 +31,7 @@
 	type Mutation =
 		| { action: 'save_prompt'; system_prompt: string }
 		| { action: 'save_key'; provider: ProviderId; api_key: string }
-		| { action: 'save_models'; provider: ProviderId; models: string[] }
+		| { action: 'save_models'; provider: ProviderId; models: string[]; round_limits: Record<string, number> }
 		| { action: 'remove_key'; provider: ProviderId };
 
 	const settingsPath = '/settings/agent';
@@ -34,6 +42,8 @@
 	let systemPrompt = $state('');
 	let encryptionReady = $state(false);
 	let maxModels = $state(0);
+	let defaultRoundLimit = $state(5);
+	let maxRoundLimit = $state(12);
 	let loading = $state(true);
 	let loadError = $state('');
 	let pending = $state<Target | null>(null);
@@ -51,13 +61,17 @@
 			systemPrompt = settings.system_prompt;
 			encryptionReady = settings.encryption_ready;
 			maxModels = settings.max_models;
-			providers = settings.providers.map(({ id, label, has_key, models }) => ({
+			defaultRoundLimit = settings.default_round_limit;
+			maxRoundLimit = settings.max_round_limit;
+			providers = settings.providers.map(({ id, label, has_key, models, round_limits }) => ({
 				id,
 				label,
 				has_key,
 				apiKey: '',
 				saved: models,
 				selected: [...models],
+				round_limits: { ...round_limits },
+				savedRoundLimits: round_limits,
 				catalog: [],
 				search: '',
 				discovering: false,
@@ -162,17 +176,32 @@
 
 	function hasModelChanges(provider: ProviderDraft) {
 		return provider.saved.length !== provider.selected.length ||
-			provider.selected.some((model) => !provider.saved.includes(model));
+			provider.selected.some((model) => !provider.saved.includes(model) ||
+				provider.round_limits[model] !== provider.savedRoundLimits[model]);
+	}
+
+	function validRoundLimits(provider: ProviderDraft) {
+		return provider.selected.every((model) => {
+			const limit = provider.round_limits[model] ?? defaultRoundLimit;
+			return Number.isInteger(limit) && limit >= 1 && limit <= maxRoundLimit;
+		});
 	}
 
 	async function saveModels(provider: ProviderDraft) {
-		if (!hasModelChanges(provider) || provider.discovering) return;
+		if (!hasModelChanges(provider) || !validRoundLimits(provider) || provider.discovering) return;
+		const roundLimits = Object.fromEntries(provider.selected.map((model) => [
+			model, provider.round_limits[model] ?? defaultRoundLimit
+		]));
 		const saved = await save(
 			provider.id,
-			{ action: 'save_models', provider: provider.id, models: [...provider.selected] },
-			`${provider.label} model selection saved.`
+			{ action: 'save_models', provider: provider.id, models: [...provider.selected], round_limits: roundLimits },
+			`${provider.label} model settings saved.`
 		);
-		if (saved) provider.saved = [...provider.selected];
+		if (saved) {
+			provider.saved = [...provider.selected];
+			provider.round_limits = { ...roundLimits };
+			provider.savedRoundLimits = roundLimits;
+		}
 	}
 </script>
 
@@ -319,8 +348,8 @@
 								<ul class="max-h-52 divide-y overflow-y-auto rounded-md border">
 									{#each visibleModels(provider) as model (model)}
 										{@const selected = provider.selected.includes(model)}
-										<li>
-											<label class="flex items-start gap-2 px-2 py-1.5">
+										<li class="flex flex-wrap items-center justify-between gap-x-2 px-2 py-1.5">
+											<label class="flex min-w-0 items-start gap-2">
 												<input
 													type="checkbox"
 													class="mt-1 size-4 shrink-0 accent-primary"
@@ -335,11 +364,29 @@
 													{/if}
 												</span>
 											</label>
+											{#if selected}
+												<label class="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+													Rounds
+													<Input
+														type="number"
+														min={1}
+														max={maxRoundLimit}
+														value={provider.round_limits[model] ?? defaultRoundLimit}
+														oninput={(event) => { provider.round_limits[model] = event.currentTarget.valueAsNumber; }}
+														aria-label={`Maximum rounds for ${model}`}
+														disabled={pending !== null}
+														class="h-7 w-16"
+													/>
+												</label>
+											{/if}
 										</li>
 									{:else}
 										<li class="px-2 py-1.5 text-xs text-muted-foreground">No matching models.</li>
 									{/each}
 								</ul>
+								{#if provider.selected.length}
+									<p class="text-xs text-muted-foreground">Rounds include the final answer. Enter 1–{maxRoundLimit}.</p>
+								{/if}
 							{:else if provider.discovered && !provider.discovering && !provider.discoveryError}
 								<p class="text-xs text-muted-foreground">The provider returned no models.</p>
 							{/if}
@@ -350,7 +397,7 @@
 						<Button
 							type="button"
 							onclick={() => void saveModels(provider)}
-							disabled={pending !== null || provider.discovering || !hasModelChanges(provider)}
+							disabled={pending !== null || provider.discovering || !hasModelChanges(provider) || !validRoundLimits(provider)}
 						>
 							Save models
 						</Button>

@@ -17,6 +17,8 @@ MAX_MODELS = 32
 MAX_MODEL_LENGTH = 120
 MAX_PROMPT_LENGTH = 8000
 MAX_KEY_LENGTH = 2048
+DEFAULT_ROUND_LIMIT = 5
+MAX_ROUND_LIMIT = 12
 MODEL_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9/.:_-]{{0,{MAX_MODEL_LENGTH - 1}}}")
 API_KEY = re.compile(r"[!-~]{1,2048}")
 ENCRYPTION_KEY_ENV = "STUDIO_AGENT_ENCRYPTION_KEY"
@@ -24,7 +26,7 @@ ENCRYPTION_KEY_ENV = "STUDIO_AGENT_ENCRYPTION_KEY"
 
 def initialize_agent_configuration() -> None:
     with database(write=True) as db:
-        db.execute("""
+        db.execute(f"""
             CREATE TABLE IF NOT EXISTS studio_agent_settings (
                 singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
                 system_prompt TEXT NOT NULL
@@ -42,6 +44,8 @@ def initialize_agent_configuration() -> None:
                 user_id TEXT PRIMARY KEY REFERENCES studio_users(id) ON DELETE CASCADE,
                 daily_limit INTEGER NOT NULL CHECK (daily_limit BETWEEN 0 AND 10000)
             );
+            ALTER TABLE studio_agent_models ADD COLUMN IF NOT EXISTS round_limit INTEGER
+                NOT NULL DEFAULT {DEFAULT_ROUND_LIMIT} CHECK (round_limit BETWEEN 1 AND {MAX_ROUND_LIMIT});
             CREATE TABLE IF NOT EXISTS studio_agent_user_models (
                 user_id TEXT NOT NULL REFERENCES studio_users(id) ON DELETE CASCADE,
                 provider TEXT NOT NULL,
@@ -74,10 +78,10 @@ def system_prompt(db) -> str:
 
 def provider_settings(db) -> dict:
     providers = {
-        provider: {"has_key": False, "models": []} for provider in PROVIDERS
+        provider: {"has_key": False, "models": [], "round_limits": {}} for provider in PROVIDERS
     }
     configured = db.execute("""
-        SELECT p.provider, p.encrypted_api_key IS NOT NULL AS has_key, m.model
+        SELECT p.provider, p.encrypted_api_key IS NOT NULL AS has_key, m.model, m.round_limit
         FROM studio_agent_providers AS p
         LEFT JOIN studio_agent_models AS m USING (provider)
         ORDER BY p.provider, m.model
@@ -87,6 +91,7 @@ def provider_settings(db) -> dict:
         value["has_key"] = row["has_key"]
         if row["model"] is not None:
             value["models"].append(row["model"])
+            value["round_limits"][row["model"]] = row["round_limit"]
     return providers
 
 
@@ -142,7 +147,10 @@ def saved_provider_models(db, provider: str) -> set[str]:
 
 def save_provider_models(
     actor_id: str, provider: str, models: set[str], *, previous: set[str], verified_key: str | None,
+    round_limits: dict[str, int] | None = None,
 ) -> None:
+    if round_limits and not round_limits.keys() <= models:
+        raise Problem(422, "Set round limits only for selected models.")
     model_ids = sorted(models)
     with database(write=True) as db:
         if saved_provider_models(db, provider) != previous:
@@ -156,6 +164,12 @@ def save_provider_models(
             INSERT INTO studio_agent_models (provider, model)
             SELECT %s, unnest(%s::text[]) ON CONFLICT DO NOTHING
         """, (provider, model_ids))
+        if round_limits:
+            db.execute("""
+                UPDATE studio_agent_models AS m SET round_limit = limits.round_limit
+                FROM unnest(%s::text[], %s::int[]) AS limits(model, round_limit)
+                WHERE m.provider = %s AND m.model = limits.model
+            """, (list(round_limits), list(round_limits.values()), provider))
     log.info("Agent provider models saved user_id=%s provider=%s models=%d", actor_id, provider, len(model_ids))
 
 
@@ -222,3 +236,11 @@ def model_credentials(db, user_id: str, provider: str, model: str) -> tuple[str,
     if row is None:
         raise Problem(403, "That model is not enabled for your account.")
     return _decrypt_provider_key(row["encrypted_api_key"]), system_prompt(db)
+
+
+def round_limit(db, provider: str, model: str) -> int:
+    row = db.execute(
+        "SELECT round_limit FROM studio_agent_models WHERE provider = %s AND model = %s",
+        (provider, model),
+    ).fetchone()
+    return row["round_limit"]

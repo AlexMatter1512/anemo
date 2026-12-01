@@ -215,6 +215,7 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
         if used_today(db, user_id) >= configuration.daily_limit(db, user_id):
             raise Problem(429, "You have reached your daily agent request limit.")
         credentials = configuration.model_credentials(db, user_id, provider, model)
+        round_limit = configuration.round_limit(db, provider, model)
         recent = db.execute(
             """SELECT prompt, answer FROM studio_agent_turns
                WHERE chat_id = %s AND status = 'complete'
@@ -236,7 +237,7 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
         chat = _chat(db, user_id, chat_id)
     logger.info("Agent request reserved user_id=%s project_id=%s chat_id=%s turn_id=%s provider=%s",
                 user_id, project_id, chat_id, turn_id, provider)
-    return row, chat, (credentials, list(reversed(recent)))
+    return row, chat, (credentials, list(reversed(recent)), round_limit)
 
 
 def finish(user_id: str, chat_id: str, turn_id: str, status: str, answer: str, citations: list[dict]):

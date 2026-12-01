@@ -8,6 +8,7 @@ from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from agent_configuration import DEFAULT_ROUND_LIMIT
 from agent_tools import TOOLS, ProjectTools
 
 logger = logging.getLogger(__name__)
@@ -15,7 +16,6 @@ ENDPOINTS = {
     "openai": "https://api.openai.com/v1/chat/completions",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
 }
-MAX_ROUNDS = 5
 MAX_CALLS = 12
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ANSWER_CHARS = 16_000
@@ -104,7 +104,8 @@ def _tool_detail(name: str, result: dict) -> str:
 
 def respond(*, project_id: str, project_name: str, provider: str, model: str, key: str,
             system_prompt: str, recent: list[dict], prompt: str, turn_id: str,
-            report: Callable[[dict], None] | None = None) -> tuple[str, list[dict]]:
+            report: Callable[[dict], None] | None = None,
+            round_limit: int = DEFAULT_ROUND_LIMIT) -> tuple[str, list[dict]]:
     messages = [{"role": "system", "content": (
         EVIDENCE_INSTRUCTIONS + "\nProject name: " + json.dumps(project_name)
         + ("\n\nTeam guidance:\n" + system_prompt if system_prompt else "")
@@ -131,8 +132,13 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
 
     remaining_calls = MAX_CALLS
     deadline = monotonic() + TIME_BUDGET
-    for attempt in range(1, MAX_ROUNDS + 1):
-        tools = TOOLS if remaining_calls and attempt < MAX_ROUNDS else []
+    for attempt in range(1, round_limit + 1):
+        tools = TOOLS if remaining_calls and attempt < round_limit else []
+        if not tools:
+            messages.append({"role": "user", "content": (
+                "The video tools are unavailable for this step. Answer now with any evidence already collected "
+                "and explain what the evidence cannot establish. Do not request further tools."
+            )})
         logger.info("Agent model call project_id=%s turn_id=%s provider=%s attempt=%s",
                     project_id, turn_id, provider, attempt)
         note("Analyzing the question." if attempt == 1 else "Reviewing the tool results.")

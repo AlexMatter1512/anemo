@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/settings")
 page_router = APIRouter(include_in_schema=False)
 Provider = Literal["openai", "gemini"]
 ModelId = Annotated[str, Field(pattern=f"^{config.MODEL_ID.pattern}$")]
+RoundLimit = Annotated[int, Field(strict=True, ge=1, le=config.MAX_ROUND_LIMIT)]
 
 
 class ModelOption(BaseModel):
@@ -35,6 +36,7 @@ class AgentSettings(BaseModel):
     provider: Provider | None = None
     system_prompt: Annotated[str, Field(max_length=config.MAX_PROMPT_LENGTH)] = ""
     models: Annotated[list[ModelId], Field(max_length=config.MAX_MODELS)] | None = None
+    round_limits: Annotated[dict[ModelId, RoundLimit], Field(max_length=config.MAX_MODELS)] | None = None
     api_key: Annotated[str, Field(max_length=config.MAX_KEY_LENGTH)] = ""
 
 
@@ -70,6 +72,8 @@ def agent_settings(request: Request) -> dict:
         "system_prompt": prompt,
         "encryption_ready": config.encryption_ready(),
         "max_models": config.MAX_MODELS,
+        "default_round_limit": config.DEFAULT_ROUND_LIMIT,
+        "max_round_limit": config.MAX_ROUND_LIMIT,
         "providers": [{"id": provider, "label": label, **settings[provider]}
                       for provider, label in config.PROVIDERS.items()],
     }
@@ -90,14 +94,18 @@ def _save_provider_key(actor_id: str, provider: Provider, api_key: str) -> list[
     return models
 
 
-def _save_provider_models(actor_id: str, provider: Provider, models: set[str]) -> None:
+def _save_provider_models(
+    actor_id: str, provider: Provider, models: set[str], round_limits: dict[str, int] | None,
+) -> None:
     with database() as db:
         previous = config.saved_provider_models(db, provider)
         additions = models - previous
         key = config.provider_key(db, provider) if additions else None
     if key is not None and not additions <= set(agent_provider_models.discover_models(provider, key)):
         raise Problem(422, "Some selected models are unavailable. Refresh the model list and try again.")
-    config.save_provider_models(actor_id, provider, models, previous=previous, verified_key=key)
+    config.save_provider_models(
+        actor_id, provider, models, previous=previous, verified_key=key, round_limits=round_limits,
+    )
 
 
 @router.post("/agent")
@@ -125,7 +133,9 @@ async def save_agent_settings(request: Request) -> dict:
     elif settings.action == "save_models":
         if settings.models is None:
             raise HTTPException(422, "Submit the selected model IDs.")
-        await run_in_threadpool(_save_provider_models, actor.id, settings.provider, set(settings.models))
+        await run_in_threadpool(
+            _save_provider_models, actor.id, settings.provider, set(settings.models), settings.round_limits,
+        )
     else:
         await run_in_threadpool(config.remove_provider_key, actor.id, settings.provider)
     return {"saved": True}

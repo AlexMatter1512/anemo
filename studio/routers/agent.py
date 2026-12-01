@@ -73,13 +73,14 @@ def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
     turn, chat, reservation = agent_repository.begin(user_id, chat_id, str(body.request_id), body.prompt)
     if reservation is None:
         return {"turn": turn, "chat": chat}
-    (key, system_prompt), recent = reservation
+    (key, system_prompt), recent, round_limit = reservation
     status = "complete"
     try:
         answer, citations = agent_chat.respond(
             project_id=chat["project_id"], project_name=chat["project_name"],
             provider=turn["provider"], model=turn["model"],
             key=key, system_prompt=system_prompt, recent=recent, prompt=body.prompt, turn_id=turn["id"],
+            round_limit=round_limit,
             report=lambda activity: agent_repository.save_activity(user_id, chat_id, turn["id"], activity),
         )
     except agent_chat.ProviderProblem as error:
