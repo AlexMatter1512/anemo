@@ -5,6 +5,7 @@
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
+	import { modelKey, providerName, type AgentModel } from '#lib/agent-chat.svelte.js';
 	import { api, clock, readable, type Label } from '#lib/domain.js';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -18,6 +19,7 @@
 		identification_crops?: string[];
 		identification_candidates?: string[] | null;
 		identification_model_id?: string | null;
+		identification_provider?: AgentModel['provider'] | null;
 	};
 	type CropImage = { frame: number; url: string };
 	type CropDraft = { evidence: string; ids: string[] };
@@ -45,6 +47,10 @@
 	let identificationIds = $state<string[]>([]);
 	let identificationTrackId = $state('');
 	let identificationModel = $state('bioclip-2');
+	let providerModels = $state.raw<AgentModel[]>([]);
+	let providerModelsError = $state('');
+	let providerModelsLoading = $state(false);
+	let providerRequestsRemaining = $state(0);
 	let identificationCropLimit = $state(16);
 	let identificationError = $state('');
 	let frameResponse = $state.raw<{ track: string; revision: number; frames: TrackFrame[] } | null>(null);
@@ -80,9 +86,14 @@
 	let identificationTracks = $derived(build.tracks.filter((item) => identificationIds.includes(item.id)));
 	let identificationTrack = $derived(identificationTracks.find((item) => item.id === identificationTrackId) ?? identificationTracks[0]);
 	let chosenIdentificationCrops = $derived(identificationTrack ? selectedCrops(identificationTrack) : []);
+	let providerModel = $derived(providerModels.find((model) => modelKey(model) === identificationModel));
+	let identificationChoice = $derived(providerModel
+		? { provider: providerModel.provider, model_id: providerModel.model }
+		: { model_id: 'bioclip-2' });
 	let readyIdentification = $derived(identificationTracks.filter((item) => speciesStage
-		? selectedCrops(item).length > 0 && hasCropChanges(item)
+		? selectedCrops(item).length > 0 && (hasCropChanges(item) || !sameIdentificationModel(item))
 		: canIdentify(item)));
+	let overProviderLimit = $derived(Boolean(providerModel && readyIdentification.length > providerRequestsRemaining));
 	let loadedFrames = $derived(track?.frames ?? (frameResponse?.track === track?.id && frameResponse?.revision === build.revision
 		? frameResponse.frames : undefined));
 	let actualFrames = $derived(loadedFrames ?? []);
@@ -228,17 +239,22 @@
 		return item.decision === 'pending' && item.candidates.length > 0 && !identifying(item);
 	}
 
+	function sameIdentificationModel(item: ReviewTrack) {
+		return (item.identification_provider ?? null) === (identificationChoice.provider ?? null)
+			&& (item.identification_model_id ?? 'bioclip-2') === identificationChoice.model_id;
+	}
+
 	function canIdentify(item: ReviewTrack) {
 		return canChooseIdentification(item) && selectedCrops(item).length > 0 &&
 			(item.identification_status !== 'completed' || !matchesScoredCrops(item) ||
-			(item.identification_model_id ?? 'bioclip-2') !== identificationModel ||
+			!sameIdentificationModel(item) ||
 			!sameChoices(item.identification_candidates ?? [], requestedCandidates));
 	}
 
 	async function identify(items: ReviewTrack[]) {
 		const selections = Object.fromEntries(items.filter(canIdentify).map((item) => [item.id, selectedCrops(item)]));
 		const ids = Object.keys(selections);
-		if (ids.length && await save('/identify', { selections, model_id: identificationModel,
+		if (ids.length && await save('/identify', { selections, ...identificationChoice,
 			species_candidates: requestedCandidates.length ? requestedCandidates : null })) {
 			for (const id of ids) delete drafts.crops[id];
 			return true;
@@ -260,8 +276,8 @@
 
 	async function rescore(item: ReviewTrack) {
 		const selected = selectedCrops(item);
-		if (!selected.length || !hasCropChanges(item)) return false;
-		if (await save('/crops', { selections: { [item.id]: selected }, model_id: identificationModel })) {
+		if (!selected.length || (!hasCropChanges(item) && sameIdentificationModel(item))) return false;
+		if (await save('/crops', { selections: { [item.id]: selected }, ...identificationChoice })) {
 			delete drafts.speciesCrops[item.id];
 			delete drafts.decisions[item.id];
 			return true;
@@ -269,16 +285,37 @@
 		return false;
 	}
 
+	async function loadProviderModels() {
+		if (providerModelsLoading) return;
+		providerModelsLoading = true;
+		providerModelsError = '';
+		try {
+			const { models, daily_limit, used_today } = await api<{ models: AgentModel[]; daily_limit: number; used_today: number }>(
+				'/agent/models', 'GET', undefined, AbortSignal.timeout(10_000));
+			providerModels = models;
+			providerRequestsRemaining = Math.max(0, daily_limit - used_today);
+		} catch {
+			providerModels = [];
+			providerModelsError = 'Could not load enabled provider models.';
+		} finally {
+			if (identificationModel !== 'bioclip-2' && !providerModels.some((model) => modelKey(model) === identificationModel)) {
+				identificationModel = 'bioclip-2';
+			}
+			providerModelsLoading = false;
+		}
+	}
+
 	function openIdentification(items: ReviewTrack[]) {
 		identificationIds = items.map((item) => item.id);
 		identificationTrackId = identificationIds[0] ?? '';
 		identificationCropLimit = 16;
 		identificationError = '';
+		void loadProviderModels();
 	}
 
 	async function submitIdentification(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy || !readyIdentification.length) return;
+		if (busy || !readyIdentification.length || overProviderLimit) return;
 		identificationError = '';
 		const submitted = speciesStage ? await rescore(readyIdentification[0]) : await identify(readyIdentification);
 		if (submitted) identificationIds = [];
@@ -491,7 +528,7 @@
 						</div>
 					{/if}
 					{#if item.candidates.length}
-						<div><Button size="sm" variant="outline" aria-haspopup="dialog" onclick={() => openIdentification([item])}>Change crops and identify again</Button></div>
+						<div><Button size="sm" variant="outline" aria-haspopup="dialog" onclick={() => openIdentification([item])}>Change crops or model</Button></div>
 					{/if}
 					{#if item.proposals.length}
 						<div class="flex flex-wrap gap-2">
@@ -676,7 +713,7 @@
 								<h4 class="text-sm font-medium">Identification proposals</h4>
 								{#each track.proposals as proposal (proposal.name)}
 									<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm">
-										<div>{proposal.name}{#if proposal.common_name}<span class="fish-quiet"> · {proposal.common_name}</span>{/if} <span class="fish-quiet">· {proposal.score.toPrecision(3)}</span></div>
+									<div>{proposal.name}{#if proposal.common_name}<span class="fish-quiet"> · {proposal.common_name}</span>{/if}{#if proposal.score !== null}<span class="fish-quiet"> · {proposal.score.toPrecision(3)}</span>{/if}</div>
 										<Button variant="outline" size="sm" disabled={busy || !matches} onclick={() => track && saveLabel(track, 'approve', proposal.name)}>Approve</Button>
 									</div>
 								{/each}
@@ -696,6 +733,8 @@
 									</div>
 								{/if}
 							</div>
+						{:else if track.identification_status === 'completed' && track.identification_provider && !track.proposals.length}
+							<p class="fish-quiet" role="status">No reliable species proposal for the selected crops.</p>
 						{/if}
 						{#if track.decision === 'discarded' || track.decision === 'unknown'}
 							<div><Button variant="outline" disabled={busy} onclick={() => track && restoreTrack(track)}>Restore track</Button></div>
@@ -740,6 +779,9 @@
 					Identification model
 					<select class="fish-field" bind:value={identificationModel} disabled={busy}>
 						<option value="bioclip-2">BioCLIP 2</option>
+						{#each providerModels as model (modelKey(model))}
+							<option value={modelKey(model)}>{providerName[model.provider]} · {model.model}</option>
+						{/each}
 					</select>
 				</label>
 				{#if identificationTracks.length > 1}
@@ -756,6 +798,20 @@
 					</label>
 				{/if}
 			</div>
+			{#if providerModelsLoading}
+				<p class="fish-quiet" role="status">Loading enabled provider models…</p>
+			{:else if providerModelsError}
+				<div class="flex items-center gap-2">
+					<p class="fish-quiet" role="alert">{providerModelsError}</p>
+					<Button size="sm" variant="ghost" onclick={loadProviderModels}>Retry</Button>
+				</div>
+			{/if}
+			{#if providerModel}
+				<p class="fish-quiet">Selected crops will be sent to {providerName[providerModel.provider]}. Each track uses one agent request.</p>
+			{/if}
+			{#if overProviderLimit}
+				<p role="status" class="fish-quiet">You have {providerRequestsRemaining} {providerRequestsRemaining === 1 ? 'request' : 'requests'} left today. Choose fewer tracks or use BioCLIP 2.</p>
+			{/if}
 			<div class="grid min-w-0 gap-2">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<h3 class="text-sm font-medium">Choose up to three crops for track {identificationTrack.id}</h3>
@@ -791,7 +847,7 @@
 			{/if}
 			{#if identificationError}<p class="text-sm text-destructive" role="alert">{identificationError}</p>{/if}
 			<div>
-				<Button type="submit" disabled={busy || !readyIdentification.length}>
+				<Button type="submit" disabled={busy || !readyIdentification.length || overProviderLimit}>
 					{speciesStage ? 'Re-identify this track' : identificationTracks.length > 1 ? `Identify ${readyIdentification.length} tracks` : 'Run identification'}
 				</Button>
 			</div>

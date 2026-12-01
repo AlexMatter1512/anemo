@@ -178,7 +178,7 @@ export const readable = (value: string) =>
   value.replace(/[_-]/g, " ").replace(/^./, (c) => c.toUpperCase());
 export const jobLabel = (job: Job) =>
   job.kind === "fish_identify_track" && job.track_id
-    ? "Identify Track " + job.track_id + " with BioCLIP"
+    ? "Identify Track " + job.track_id
     : job.kind === "video_motion"
     ? "Motion Analysis"
     : readable(job.kind);
