@@ -2,6 +2,8 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager, suppress
+from copy import copy
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 from anemo_domain.store import ArtifactMissing, ArtifactUnavailable
@@ -35,6 +37,32 @@ from routers.videos import router as videos_router
 from worker_inventory import UNKNOWN_WORKERS, watch_workers
 
 
+def _filter_login_probe(record: logging.LogRecord) -> bool | logging.LogRecord:
+    # Uvicorn supplies the client, method, request target, HTTP version, and status.
+    if record.levelno != logging.INFO or not isinstance(record.args, tuple) or len(record.args) != 5:
+        return True
+    client, method, target, _, _ = record.args
+    if method != "GET" or target.partition("?")[0] != "/auth/login":
+        return True
+
+    try:
+        address = ip_address(client.rpartition(":")[0])
+    except ValueError:
+        return True
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not address.is_loopback:
+        return True
+
+    # The logger already admitted the original INFO record before running this filter.
+    if not logging.getLogger(record.name).isEnabledFor(logging.DEBUG):
+        return False
+    debug_record = copy(record)
+    debug_record.levelno = logging.DEBUG
+    debug_record.levelname = logging.getLevelName(logging.DEBUG)
+    return debug_record
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     formatter = logging.Formatter(
@@ -59,9 +87,12 @@ async def lifespan(app: FastAPI):
     provider_worker = asyncio.create_task(provider_worker_loop(), name="species-provider")
     app.state.worker_inventory = UNKNOWN_WORKERS
     worker_inventory = asyncio.create_task(watch_workers(app), name="worker-inventory")
+    access_log = logging.getLogger("uvicorn.access")
+    access_log.addFilter(_filter_login_probe)
     try:
         yield
     finally:
+        access_log.removeFilter(_filter_login_probe)
         dispatcher.cancel()
         provider_worker.cancel()
         worker_inventory.cancel()
