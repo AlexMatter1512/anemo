@@ -49,7 +49,7 @@ def invalidate(db, bid, data, decisions, selections):
             selections[tid] = []
 
 
-def start(db, bid, revision, selections, model_id=MODEL_ID, **options):
+def start(db, bid, revision, selections, model_id=MODEL_ID, *, user_id, **options):
     from . import fish_builder as builder
 
     build = builder.require_review(db, bid, revision, "crop_review")
@@ -92,7 +92,8 @@ def start(db, bid, revision, selections, model_id=MODEL_ID, **options):
         s.write_json(key, {"id": tid, "selected": ids, "candidates": crops})
         params = {"build_id": bid, "track_id": tid, "track_key": key, "crop_ids": ids,
                   "media": video["media_key"], "settings": settings}
-        job = s.add_job(db, build["project_id"], "fish_identify_track", params, build["video_id"])
+        job = s.add_job(db, build["project_id"], "fish_identify_track", params, build["video_id"],
+                        user_id=user_id)
         db.execute("INSERT INTO fish_track_identifications VALUES (%s,%s,%s,%s)", (bid, tid, job["id"], fingerprint))
         selected[tid] = ids
         sources[tid] = "human"

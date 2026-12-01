@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 
 from anemo_domain import fish_builder as builder, fish_steps, store
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 import fish_timeline
@@ -40,9 +40,11 @@ class DetectorStep(BaseModel):
 
 
 @router.post("/api/videos/{video_id}/fish-builds", status_code=201)
-def create_build(video_id: str, body: CreateBuild) -> dict:
+def create_build(video_id: str, body: CreateBuild, request: Request) -> dict:
     with store.database(write=True) as db:
-        build = builder.start(db, video_id, body.name, body.model_dump(exclude={"name"}))
+        build = builder.start(
+            db, video_id, body.name, body.model_dump(exclude={"name"}), user_id=request.state.user.id,
+        )
     return builder.detail(build)
 
 
@@ -54,17 +56,17 @@ def get_build(build_id: str) -> dict:
 
 
 @router.post("/api/fish-builds/{build_id}/motion")
-def motion_step(build_id: str, body: MotionStep) -> dict:
+def motion_step(build_id: str, body: MotionStep, request: Request) -> dict:
     with store.database(write=True) as db:
-        fish_steps.motion(db, build_id, **body.model_dump())
+        fish_steps.motion(db, build_id, user_id=request.state.user.id, **body.model_dump())
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 
 
 @router.post("/api/fish-builds/{build_id}/detect")
-def detect_step(build_id: str, body: DetectorStep) -> dict:
+def detect_step(build_id: str, body: DetectorStep, request: Request) -> dict:
     with store.database(write=True) as db:
-        fish_steps.search(db, build_id, **body.model_dump(exclude_unset=True))
+        fish_steps.search(db, build_id, user_id=request.state.user.id, **body.model_dump(exclude_unset=True))
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 

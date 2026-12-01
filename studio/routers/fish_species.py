@@ -3,7 +3,7 @@
 from typing import Literal
 
 from anemo_domain import fish_builder as builder, fish_identification as identification, store
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, model_validator
 
 from .fish import Name
@@ -52,11 +52,12 @@ class PublishTracks(BaseModel):
 
 
 @router.post("/api/fish-builds/{build_id}/crops")
-def select_crops(build_id: str, body: CropReview) -> dict:
+def select_crops(build_id: str, body: CropReview, request: Request) -> dict:
     settings = body.model_dump(include={"species_review", "species_candidates"}, exclude_unset=True)
     with store.database(write=True) as db:
         builder.review_crops(db, build_id, body.revision, body.selections, set(body.discarded),
-                             identify=body.identify, settings=settings, model_id=body.model_id)
+                             user_id=request.state.user.id, identify=body.identify, settings=settings,
+                             model_id=body.model_id)
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 
@@ -71,9 +72,9 @@ def select_species(build_id: str, body: SpeciesReview) -> dict:
 
 
 @router.post("/api/fish-builds/{build_id}/identify")
-def identify_tracks(build_id: str, body: IdentifyTracks) -> dict:
+def identify_tracks(build_id: str, body: IdentifyTracks, request: Request) -> dict:
     with store.database(write=True) as db:
-        identification.start(db, build_id, **body.model_dump(exclude_unset=True))
+        identification.start(db, build_id, user_id=request.state.user.id, **body.model_dump(exclude_unset=True))
         build = store.one(db, "fish_builds", build_id)
     return builder.detail(build)
 

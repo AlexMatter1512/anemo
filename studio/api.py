@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import auth_repository
+import job_repository
 from auth_http import AuthGate, retire_service_worker, router as auth_router, settings_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
@@ -42,6 +43,7 @@ async def lifespan(_app: FastAPI):
 
     await asyncio.to_thread(initialize_database)
     setup_token = await asyncio.to_thread(auth_repository.initialize_auth)
+    await asyncio.to_thread(job_repository.initialize_job_ownership)
     if setup_token is not None:
         logging.getLogger(__name__).info("Studio first-admin setup token: %s", setup_token)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")

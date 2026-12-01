@@ -223,7 +223,7 @@ def _discard_unreferenced_source(project_id: str, video_id: str, source_key: str
 
 
 @router.post("/api/projects/{project_id}/videos", status_code=201)
-def upload_video(project_id: str, file: Annotated[UploadFile, File()]) -> Video:
+def upload_video(project_id: str, file: Annotated[UploadFile, File()], request: Request) -> Video:
     try:
         exists = project_repository.project_exists(project_id)
     except psycopg.Error:
@@ -245,10 +245,13 @@ def upload_video(project_id: str, file: Annotated[UploadFile, File()]) -> Video:
         raise HTTPException(503, str(error)) from None
 
     try:
-        record = project_repository.create_video_import(project_id, video_id, name, source_key, source_hash)
+        record = project_repository.create_video_import(
+            project_id, video_id, name, source_key, source_hash, user_id=request.state.user.id,
+        )
     except psycopg.Error:
         logger.warning("Video import transaction failed project_id=%s video_id=%s", project_id, video_id)
         _discard_unreferenced_source(project_id, video_id, source_key)
         raise HTTPException(503, "Could not queue the video import.") from None
-    logger.info("Video import queued project_id=%s video_id=%s job_id=%s", project_id, video_id, record["job_id"])
+    logger.info("Video import queued user_id=%s project_id=%s video_id=%s job_id=%s",
+                request.state.user.id, project_id, video_id, record["job_id"])
     return Video(**record)

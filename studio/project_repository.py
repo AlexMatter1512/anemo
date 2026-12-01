@@ -181,7 +181,7 @@ def _analysis_checkpoints(
         model_id = parent
 
 
-def create_analysis(video_id: str, model_id: str, confidence: float, scope: str | None) -> DictRow:
+def create_analysis(video_id: str, model_id: str, confidence: float, scope: str | None, *, user_id: str) -> DictRow:
     with database(write=True) as db:
         video = db.execute(
             "SELECT project_id, media_key, status FROM videos WHERE id=%s", (video_id,)
@@ -200,10 +200,11 @@ def create_analysis(video_id: str, model_id: str, confidence: float, scope: str 
         }
         return db.execute(
             """
-            INSERT INTO jobs (id, project_id, video_id, model_id, kind, status, params, created_at)
-            VALUES (%s, %s, %s, %s, 'analysis', 'queued', %s, %s) RETURNING *
+            INSERT INTO jobs (id, project_id, video_id, model_id, kind, status, params, created_at, user_id)
+            VALUES (%s, %s, %s, %s, 'analysis', 'queued', %s, %s, %s) RETURNING *
             """,
-            (uuid4().hex, video["project_id"], video_id, model_id, json.dumps(params), datetime.now(UTC).isoformat()),
+            (uuid4().hex, video["project_id"], video_id, model_id, json.dumps(params), datetime.now(UTC).isoformat(),
+             user_id),
         ).fetchone()
 
 
@@ -259,7 +260,9 @@ def add_project_video(project_id: str, source_project_id: str, video_id: str) ->
         return record, True
 
 
-def create_video_import(project_id: str, video_id: str, name: str, source_key: str, source_hash: str) -> DictRow:
+def create_video_import(
+    project_id: str, video_id: str, name: str, source_key: str, source_hash: str, *, user_id: str,
+) -> DictRow:
     created_at = datetime.now(UTC).isoformat()
     job_id = uuid4().hex
     with database(write=True) as db:
@@ -273,10 +276,10 @@ def create_video_import(project_id: str, video_id: str, name: str, source_key: s
         _create_video_annotation(db, video_id)
         db.execute(
             """
-            INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at)
-            VALUES (%s, %s, %s, 'import', 'queued', %s, %s)
+            INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at, user_id)
+            VALUES (%s, %s, %s, 'import', 'queued', %s, %s, %s)
             """,
-            (job_id, project_id, video_id, json.dumps({"source": source_key}), created_at),
+            (job_id, project_id, video_id, json.dumps({"source": source_key}), created_at, user_id),
         )
     return {
         "id": video_id,

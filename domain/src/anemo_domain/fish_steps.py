@@ -75,7 +75,7 @@ def idle(db, bid, revision):
     return build
 
 
-def motion(db, bid, revision, skip):
+def motion(db, bid, revision, skip, *, user_id):
     build = idle(db, bid, revision)
     if skip:
         skip_if_pending(db, build)
@@ -84,11 +84,12 @@ def motion(db, bid, revision, skip):
     video = s.one(db, "videos", build["video_id"])
     job = s.add_job(db, video["project_id"], "fish_motion",
                     {"media": video["media_key"], "build_id": bid, "settings": json.loads(build["settings"])},
-                    video["id"])
+                    video["id"], user_id=user_id)
     builder.enter(db, bid, "measuring_motion", "Measuring motion across the video.", job_id=job["id"])
 
 
-def search(db, bid, revision, scope, rank=None, start_frame=None, end_frame=None, model_id=s.MEGAFISH_ID, **overrides):
+def search(db, bid, revision, scope, rank=None, start_frame=None, end_frame=None, model_id=s.MEGAFISH_ID,
+           *, user_id, **overrides):
     build = idle(db, bid, revision)
     video = s.one(db, "videos", build["video_id"])
     first, last = resolve_range(build, video, scope, rank, start_frame, end_frame)
@@ -103,7 +104,7 @@ def search(db, bid, revision, scope, rank=None, start_frame=None, end_frame=None
            "sample_fps": settings.get("sample_fps"), "detector_confidence": settings["detector_confidence"], **overrides}
     job = s.add_job(db, video["project_id"], "fish_search",
                     {"media": video["media_key"], "build_id": bid, "settings": run, "checkpoint": checkpoint},
-                    video["id"], model_id)
+                    video["id"], model_id, user_id=user_id)
     builder.enter(db, bid, "detecting", "Searching the selected footage for fish.", job_id=job["id"])
 
 

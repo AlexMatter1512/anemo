@@ -18,6 +18,23 @@ class JobConflict(Exception):
     pass
 
 
+def initialize_job_ownership() -> None:
+    with database(write=True) as db:
+        db.execute("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = 'jobs'::regclass AND conname = 'jobs_user_id_fkey'
+                ) THEN
+                    ALTER TABLE jobs ADD CONSTRAINT jobs_user_id_fkey
+                    FOREIGN KEY (user_id) REFERENCES studio_users(id);
+                END IF;
+            END;
+            $$;
+            """)
+
+
 def get_job(job_id: str) -> DictRow | None:
     with database() as db:
         return db.execute("SELECT * FROM jobs WHERE id=%s", (job_id,)).fetchone()
