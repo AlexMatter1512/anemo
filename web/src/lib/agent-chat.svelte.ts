@@ -14,6 +14,16 @@ export type AgentCitation = {
 	timestamp: number;
 };
 
+export type AgentActivity = {
+	thinking: string[];
+	tools: {
+		id: string;
+		name: string;
+		status: 'running' | 'complete' | 'failed';
+		detail: string;
+	}[];
+};
+
 export type AgentTurn = AgentModel & {
 	id: string;
 	prompt: string;
@@ -21,6 +31,7 @@ export type AgentTurn = AgentModel & {
 	citations: AgentCitation[];
 	status: 'running' | 'complete' | 'failed';
 	created_at: string;
+	activity?: AgentActivity;
 };
 
 export type AgentChatSummary = AgentModel & {
@@ -69,7 +80,8 @@ class Conversation {
 	modelId = $state('');
 	summary = $state.raw<AgentChatSummary>();
 	turns = $state.raw<AgentTurn[]>([]);
-	draft = $state('');
+	#draft = $state('');
+	#draftRevision = 0;
 	loading = $state(false);
 	sending = $state(false);
 	loaded = $state(true);
@@ -84,6 +96,22 @@ class Conversation {
 		this.projectId = projectId;
 		this.modelId = modelId;
 		this.#onSummary = onSummary;
+	}
+
+	get draft() { return this.#draft; }
+
+	set draft(value: string) {
+		this.#draft = value;
+		this.#draftRevision += 1;
+	}
+
+	clearDraft() {
+		this.draft = '';
+		return this.#draftRevision;
+	}
+
+	restoreDraft(value: string, revision: number) {
+		if (revision === this.#draftRevision) this.draft = value;
 	}
 
 	applySummary(summary: AgentChatSummary, expectedId?: string) {
@@ -122,13 +150,59 @@ class Conversation {
 		return { prompt: pending.prompt, request_id: pending.request_id };
 	}
 
-	finishTurn(turn: AgentTurn, request: AgentRequest) {
-		if (turn.id !== request.request_id) throw new Error('The agent returned a different request.');
-		this.turns = this.turns.some(({ id }) => id === turn.id)
+	updateTurn(turn: AgentTurn) {
+		const previous = this.turns.find(({ id }) => id === turn.id);
+		if (previous && previous.status !== 'running' && turn.status === 'running') return;
+		if (!turn.activity && previous?.activity) turn = { ...turn, activity: previous.activity };
+		this.turns = previous
 			? this.turns.map((entry) => entry.id === turn.id ? turn : entry)
 			: [...this.turns, turn];
-		if (this.draft.trim() === request.prompt) this.draft = '';
+	}
+
+	discardTurn(id: string) {
+		this.turns = this.turns.filter((entry) => entry.id !== id);
+	}
+
+	finishTurn(turn: AgentTurn, request: AgentRequest) {
+		if (turn.id !== request.request_id) throw new Error('The agent returned a different request.');
+		this.updateTurn(turn);
 		this.#pending = undefined;
+	}
+}
+
+function waitForProgress(signal: AbortSignal) {
+	return new Promise<void>((resolve) => {
+		if (signal.aborted) {
+			resolve();
+			return;
+		}
+		const timer = setTimeout(finish, 700);
+		signal.addEventListener('abort', finish, { once: true });
+
+		function finish() {
+			clearTimeout(timer);
+			signal.removeEventListener('abort', finish);
+			resolve();
+		}
+	});
+}
+
+async function pollTurn(id: string, requestId: string, signal: AbortSignal, onTurn: (turn: AgentTurn) => void) {
+	const path = chatPath(id) + '/turns/' + encodeURIComponent(requestId);
+	while (!signal.aborted) {
+		await waitForProgress(signal);
+		if (signal.aborted) return;
+		try {
+			const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+			const { turn } = await api<{ turn: AgentTurn }>(path, 'GET', undefined, requestSignal);
+			if (signal.aborted) return;
+			if (turn.id !== requestId) continue;
+			onTurn(turn);
+			if (turn.status !== 'running') return;
+		} catch (error) {
+			// A running send can precede its persisted row. Its response is the source of send errors.
+			if (error instanceof ApiError && [401, 403].includes(error.status)) return;
+		}
 	}
 }
 
@@ -321,12 +395,23 @@ export class AgentChat {
 
 	async send() {
 		const conversation = this.active;
-		const prompt = conversation.draft.trim();
+		const draft = conversation.draft;
+		const prompt = draft.trim();
 		const model = this.models.find((entry) => modelKey(entry) === conversation.modelId);
 		if (!prompt || !model || !conversation.projectId || conversation.sending || conversation.loading
 			|| conversation.modelSaving || this.opening) return;
 		conversation.sending = true;
 		conversation.sendError = '';
+		const request = conversation.pendingRequest(prompt);
+		const draftRevision = conversation.clearDraft();
+		let persisted = conversation.turns.some(({ id }) => id === request.request_id);
+		if (!persisted) {
+			conversation.updateTurn({
+				...model, id: request.request_id, prompt, answer: '', citations: [],
+				status: 'running', created_at: new Date().toISOString(),
+			});
+		}
+		const progress = new AbortController();
 		try {
 			let id = conversation.summary?.id;
 			if (!id) {
@@ -336,13 +421,20 @@ export class AgentChat {
 				this.#conversations.set(id, conversation);
 				if (this.active === conversation) rememberChat(id);
 			}
-			const request = conversation.pendingRequest(prompt);
-			const { chat, turn } = await api<ChatReply & { turn: AgentTurn }>(chatPath(id) + '/turns', 'POST', request);
+			const response = api<ChatReply & { turn: AgentTurn }>(chatPath(id) + '/turns', 'POST', request);
+			void pollTurn(id, request.request_id, progress.signal, (turn) => {
+				persisted = true;
+				conversation.updateTurn(turn);
+			});
+			const { chat, turn } = await response;
 			conversation.applySummary(chat, id);
 			conversation.finishTurn(turn, request);
 		} catch (error) {
+			if (!persisted) conversation.discardTurn(request.request_id);
+			conversation.restoreDraft(draft, draftRevision);
 			conversation.sendError = errorText(error);
 		} finally {
+			progress.abort();
 			conversation.sending = false;
 		}
 		if (conversation.sendError) void conversation.load(true);

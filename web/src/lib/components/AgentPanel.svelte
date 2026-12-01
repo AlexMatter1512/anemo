@@ -5,11 +5,13 @@
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import Film from '@lucide/svelte/icons/film';
 	import ListVideo from '@lucide/svelte/icons/list-video';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import ScanLine from '@lucide/svelte/icons/scan-line';
 	import Waves from '@lucide/svelte/icons/waves';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { agentHref, frameHref, getAgentChat, modelKey, providerName, type AgentCitation } from '#lib/agent-chat.svelte.js';
 	import { clock } from '#lib/domain.js';
+	import AgentActivity from './AgentActivity.svelte';
 
 	let { compact = false, changeProject, onChatCreated }: {
 		compact?: boolean;
@@ -93,7 +95,7 @@
 		role="log"
 		aria-label="Agent conversation"
 		class={compact
-			? 'max-h-[min(19rem,44dvh)] min-h-24 overflow-y-auto overscroll-contain rounded-lg border bg-muted/20 p-3'
+			? 'max-h-[min(19rem,44dvh)] min-h-24 overflow-y-auto overscroll-contain'
 			: 'min-h-0 flex-1 overflow-y-auto overscroll-contain'}
 	>
 		<div class={compact ? 'space-y-4' : 'mx-auto space-y-6 w-full max-w-3xl px-4 py-6 sm:px-7 sm:py-9'}>
@@ -102,7 +104,7 @@
 					<p class="ml-auto w-fit max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary/10 px-4 py-2.5 text-sm wrap-break-word">
 						{turn.prompt}
 					</p>
-					<div class={compact ? 'min-w-0 rounded-xl bg-card text-sm' : 'flex min-w-0 items-start gap-3 text-sm sm:gap-4'}>
+					<div class={compact ? 'min-w-0 text-sm' : 'flex min-w-0 items-start gap-3 text-sm sm:gap-4'}>
 						{#if !compact}
 							<span class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border bg-background text-sidebar-primary" aria-hidden="true">
 								<Film class="size-4" />
@@ -110,6 +112,13 @@
 						{/if}
 						<div class="min-w-0 flex-1 space-y-1.5">
 							<p class="text-xs font-medium text-muted-foreground">{providerName[turn.provider]} · {turn.model}</p>
+							{#if turn.status === 'running'}
+								<p role="status" class="flex items-center gap-2 text-sm text-muted-foreground">
+									<LoaderCircle class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+									Working on this question…
+								</p>
+							{/if}
+							<AgentActivity activity={turn.activity} running={turn.status === 'running'} />
 							{#if turn.status === 'complete'}
 								<div class="agent-markdown text-pretty leading-relaxed wrap-break-word">
 									<SvelteMarkdown
@@ -143,8 +152,8 @@
 										{/each}
 									</ul>
 								{/if}
-							{:else}
-								<p class="text-muted-foreground">{turn.status === 'running' ? 'Working on this question…' : turn.answer || 'This request failed.'}</p>
+							{:else if turn.status === 'failed'}
+								<p class="text-muted-foreground">{turn.answer || 'This request failed.'}</p>
 							{/if}
 						</div>
 					</div>
@@ -178,9 +187,6 @@
 					</div>
 				{/if}
 			{/each}
-			{#if conversation.sending}
-				<p role="status" class="text-sm text-muted-foreground">Working on your question…</p>
-			{/if}
 			{#if conversation.historyError}
 				<div class="flex flex-wrap items-center gap-2 text-sm">
 					<p role="alert" class="text-destructive">{conversation.historyError}</p>
