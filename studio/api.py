@@ -10,12 +10,14 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import agent_configuration
+import agent_repository
 import auth_repository
 import job_repository
 from agent_provider_settings import router as agent_settings_router
 from auth_http import AuthGate, retire_service_worker, router as auth_router, settings_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
+from routers.agent import router as agent_router
 from routers.annotations import router as annotations_router
 from routers.datasets import router as datasets_router
 from routers.fish import router as fish_router
@@ -49,6 +51,7 @@ async def lifespan(_app: FastAPI):
         logging.getLogger(__name__).info("Studio first-admin setup token: %s", setup_token)
     await asyncio.to_thread(job_repository.initialize_job_ownership)
     await asyncio.to_thread(agent_configuration.initialize_agent_configuration)
+    await asyncio.to_thread(agent_repository.initialize_agent_history)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")
     try:
         yield
@@ -89,6 +92,7 @@ app.include_router(agent_settings_router)
 app.include_router(signup_router)
 app.add_api_route("/service-worker.js", retire_service_worker, methods=["GET"], include_in_schema=False)
 app.include_router(projects_router)
+app.include_router(agent_router)
 app.include_router(annotations_router)
 app.include_router(datasets_router)
 app.include_router(fish_router)
