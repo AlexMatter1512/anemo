@@ -39,6 +39,7 @@
 	let classScope = $state<Run['class_scope']>('dataset');
 	let confidence = $state(0.25);
 	let results = $state.raw<Result[]>([]);
+	let resultsRunId = $state('');
 	let resultsBusy = $state(false);
 	let resultsError = $state('');
 	let resultsRetry = $state(0);
@@ -55,6 +56,7 @@
 		(left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? '')
 	));
 	const currentRun = $derived(runs.find((run) => run.id === selectedRunId) ?? runs[0]);
+	const runClassNames = $derived(models.find((entry) => entry.id === currentRun?.model_id)?.classes ?? []);
 	const runId = $derived(currentRun?.id);
 	const runJob = $derived((detail.jobs ?? []).find((job) => job.id === runId));
 	const importJob = $derived(detail.jobs.find((job) => job.id === video.job_id));
@@ -102,6 +104,7 @@
 		const status = runStatus;
 		void resultsRetry;
 		results = [];
+		resultsRunId = '';
 		resultsError = '';
 		resultsBusy = Boolean(id && status === 'completed');
 		if (!id || status !== 'completed') return;
@@ -111,6 +114,7 @@
 				if (request.signal.aborted) return;
 				if (!Array.isArray(next)) throw new Error('The analysis returned an invalid result.');
 				results = next;
+				resultsRunId = id;
 			})
 			.catch((error: unknown) => {
 				if (!request.signal.aborted) resultsError = `Couldn’t load analysis results. ${errorText(error)}`;
@@ -188,6 +192,12 @@
 					<Button size="xs" variant="outline" onclick={() => (manifestRetry += 1)}>Retry timestamps</Button>
 				</div>
 			{/if}
+			{#if runStatus === 'completed' && resultsRunId && resultsRunId === runId}
+				{#key resultsRunId}
+					<DetectionTimeline {results} frames={manifest?.frames} currentIndex={frame}
+						duration={video.duration ?? undefined} classNames={runClassNames} select={(position) => player?.seek(position)} />
+				{/key}
+			{/if}
 			<VideoMotionAnalysis {video} jobs={detail.jobs} {manifest} selected={frame}
 				seek={(index) => player?.seek(index)} {refresh} />
 			{#if currentRun}
@@ -222,9 +232,6 @@
 						{/if}
 					</Card.Content>
 				</Card.Root>
-			{/if}
-			{#if results.length}
-				<DetectionTimeline {results} {current} select={(index) => player?.seek(index)} />
 			{/if}
 		</div>
 
