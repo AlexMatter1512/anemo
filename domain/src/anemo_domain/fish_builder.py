@@ -136,6 +136,7 @@ def detail(build):
                                       else "manual" if kept is not None else decision.get("source")),
             "identification_job_id": job_view.get("id"), "identification_status": job_view.get("status"),
             "identification_error": job_view.get("error"), "identification_message": job_view.get("message"),
+            "identification_worker_roles": job_view.get("worker_roles", []),
             "identification_progress": job_view.get("progress"), "identification_crops": params.get("crop_ids", []),
             "identification_candidates": job_settings.get("species_candidates"),
             "identification_model_id": (job_settings.get("identification_model_id", identification.MODEL_ID)

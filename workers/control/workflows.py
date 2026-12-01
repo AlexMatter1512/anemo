@@ -2,31 +2,16 @@
 
 from datetime import timedelta
 
+from anemo_domain.job_routing import ROLE_QUEUES, STEP_ROLES
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 from shared import VideoProbeResult
 
-CONTROL = "studio-control"
-CPU = "studio-cpu"
-ML = "studio-ml"
-PROVIDER = "studio-provider"
-
-STEP_QUEUES = {
-    "import": CPU,
-    "export": CPU,
-    "fish_motion": CPU,
-    "analysis": ML,
-    "fish_detect": ML,
-    "fish_search": ML,
-    "fish_identify": ML,
-    "fish_identify_track": ML,
-    "fish_identify_provider": PROVIDER,
-    "fish_sam": ML,
-    "track": ML,
-    "train": ML,
-}
+CONTROL = ROLE_QUEUES["control"]
+CPU = ROLE_QUEUES["cpu"]
+STEP_QUEUES = {step: ROLE_QUEUES[role] for step, role in STEP_ROLES.items()}
 
 
 @workflow.defn

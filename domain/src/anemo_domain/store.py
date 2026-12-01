@@ -15,6 +15,7 @@ from psycopg import IsolationLevel
 from psycopg.rows import dict_row
 
 from . import azure_storage
+from .job_routing import roles_for_job
 
 logger = logging.getLogger(__name__)
 
@@ -172,16 +173,18 @@ def job_view(row: dict, *, read_progress: bool = True) -> dict:
     fields = ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
     result = {field: row[field] for field in fields}
     result["user_id"] = row.get("user_id")
-    if row["kind"] in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
+    kind = row["kind"]
+    params = {}
+    if kind in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
         params = json.loads(row["params"])
         result["build_id"] = params["build_id"]
-        if row["kind"] == "fish_identify_track":
+        if kind == "fish_identify_track":
             result["track_id"] = params["track_id"]
     status = row["status"]
     result.update(
         progress=1 if status == "completed" else 0,
         message={
-            "queued": "Waiting for a worker", "running": "Processing", "completed": "Completed",
+            "queued": "Queued", "running": "Processing", "completed": "Completed",
             "failed": "Failed", "cancelled": "Cancelled",
         }.get(status, "Status unknown"),
     )
@@ -195,11 +198,14 @@ def job_view(row: dict, *, read_progress: bool = True) -> dict:
                     progress=progress["progress"], message=progress["message"],
                     status=progress["status"], step=progress.get("step"),
                 )
+                if kind == "train" and progress["status"] == "queued":
+                    result.update(step="train", message="Dataset ready")
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, KeyError) as error:
             logger.warning("Job progress unavailable job_id=%s generation=%s error_type=%s",
                            row["id"], row["generation"], type(error).__name__)
+    result["worker_roles"] = roles_for_job(kind, params, result.get("step"))
     return result
 
 

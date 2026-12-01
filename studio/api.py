@@ -32,10 +32,11 @@ from routers.runs import router as runs_router
 from routers.settings import page_router as settings_page_router, router as settings_router
 from routers.training import router as training_router
 from routers.videos import router as videos_router
+from worker_inventory import UNKNOWN_WORKERS, watch_workers
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     formatter = logging.Formatter(
         "%(asctime)s.%(msecs)03dZ %(levelname)s %(name)s %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
@@ -56,15 +57,20 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(agent_repository.initialize_agent_history)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")
     provider_worker = asyncio.create_task(provider_worker_loop(), name="species-provider")
+    app.state.worker_inventory = UNKNOWN_WORKERS
+    worker_inventory = asyncio.create_task(watch_workers(app), name="worker-inventory")
     try:
         yield
     finally:
         dispatcher.cancel()
         provider_worker.cancel()
+        worker_inventory.cancel()
         with suppress(asyncio.CancelledError):
             await dispatcher
         with suppress(asyncio.CancelledError):
             await provider_worker
+        with suppress(asyncio.CancelledError):
+            await worker_inventory
 
 
 app = FastAPI(title="Anemo Studio", lifespan=lifespan)

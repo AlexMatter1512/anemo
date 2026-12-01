@@ -6,6 +6,7 @@ import socket
 from datetime import timedelta
 
 from temporalio.client import Client
+from temporalio.runtime import Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
 from compute_activity import compute
@@ -15,6 +16,7 @@ from control.workflows import ControlWorkerReady, ProbeVideo, StudioJob
 from cpu.activities import cpu_worker_ready, probe_video
 from ml.model_inspection import inspect_model_checkpoint, prepare_factory_model
 from anemo_domain import store
+from anemo_domain.job_routing import HEARTBEAT_ID_PREFIX, ROLE_QUEUES, WORKER_HEARTBEAT
 from task_logging import TaskLoggingInterceptor, configure_logging
 
 ROLE_TASKS = {
@@ -30,11 +32,12 @@ ROLE_TASKS = {
 async def run(role: str) -> None:
     address = os.getenv("TEMPORAL_ADDRESS", "127.0.0.1:7233")
     namespace = os.getenv("TEMPORAL_NAMESPACE", "default")
-    task_queue = f"studio-{role}"
-    identity = f"anemo-{role}@{socket.gethostname()}:{os.getpid()}"
+    task_queue = ROLE_QUEUES[role]
+    identity = f"{HEARTBEAT_ID_PREFIX}{role}@{socket.gethostname()}:{os.getpid()}"
     if role == "control":
         store.init()
-    client = await Client.connect(address, namespace=namespace, identity=identity)
+    runtime = Runtime(telemetry=TelemetryConfig(), worker_heartbeat_interval=WORKER_HEARTBEAT)
+    client = await Client.connect(address, namespace=namespace, identity=identity, runtime=runtime)
     worker = Worker(
         client,
         task_queue=task_queue,

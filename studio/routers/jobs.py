@@ -7,10 +7,16 @@ from psycopg.rows import DictRow
 
 import job_repository
 import project_repository
+from worker_inventory import UNKNOWN_WORKERS, WorkerSnapshot
 
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+@router.get("/api/workers")
+async def get_workers(request: Request) -> WorkerSnapshot:
+    return getattr(request.app.state, "worker_inventory", UNKNOWN_WORKERS)
 
 
 def _job_response(job_id: str, action: str, operation: Callable[[str], DictRow | None]) -> dict:
