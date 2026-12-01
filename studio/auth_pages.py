@@ -73,6 +73,14 @@ STYLE = """
         background: var(--card);
     }
     .hint { margin-top: .25rem; font-size: .85rem; }
+    form[hidden] { display: none; }
+    .invitation {
+        margin-top: 1.25rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--border);
+    }
+    .invitation h2 { margin: 0; font-size: 1.125rem; }
+    .invitation-fields { display: grid; gap: .75rem; margin-top: 1rem; }
     button {
         min-height: 2.75rem;
         padding: .45rem .75rem;
@@ -85,6 +93,18 @@ STYLE = """
     a { color: var(--primary); }
     :focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 """
+
+SIGNUP_SCRIPT = """(() => {
+    const token = window.location.hash.slice(1);
+    if (!token) return;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+    const form = document.getElementById('invitation-form');
+    document.getElementById('invite-token').value = token;
+    form.hidden = true;
+    document.getElementById('invitation-progress').hidden = false;
+    form.requestSubmit();
+})();"""
 
 
 def _page(
@@ -135,15 +155,12 @@ def setup_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
     )
 
 
-def admin_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
-    return _page(
-        "Create the administrator account",
-        "Choose a username and password to sign in to Studio.",
-        """<form method="post" action="/auth/setup/admin">
+def _new_account_form(action: str) -> str:
+    return f"""<form method="post" action="{action}">
     <div>
         <label for="username">Username</label>
         <input id="username" name="username" autocomplete="username" autocapitalize="none"
-               spellcheck="false" pattern="[A-Za-z0-9._\\-]{3,64}" minlength="3" maxlength="64"
+               spellcheck="false" pattern="[A-Za-z0-9._\\-]{{3,64}}" minlength="3" maxlength="64"
                aria-describedby="username-hint" required>
         <p id="username-hint" class="hint">Use 3–64 letters, numbers, dots, underscores or hyphens.</p>
     </div>
@@ -154,7 +171,42 @@ def admin_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
         <p id="password-hint" class="hint">Use at least 12 characters.</p>
     </div>
     <button type="submit">Create account</button>
-</form>""",
+</form>"""
+
+
+def admin_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
+    return _page(
+        "Create the administrator account",
+        "Choose a username and password to sign in to Studio.",
+        _new_account_form("/auth/setup/admin"),
+        error=error,
+        status_code=status_code,
+    )
+
+
+def signup_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
+    return _page(
+        "Join Anemo Studio",
+        "Enter the invite token from your administrator.",
+        f"""<form id="invitation-form" method="post" action="/signup">
+    <div>
+        <label for="invite-token">Invite token</label>
+        <input id="invite-token" name="token" type="password" autocomplete="off" required>
+    </div>
+    <button type="submit">Continue</button>
+</form>
+<p id="invitation-progress" role="status" hidden>Checking your invitation…</p>
+<script>{SIGNUP_SCRIPT}</script>""",
+        error=error,
+        status_code=status_code,
+    )
+
+
+def signup_credentials_page(error: str = "", *, status_code: int = 200) -> HTMLResponse:
+    return _page(
+        "Create your account",
+        "Choose a username and password to sign in to Studio.",
+        _new_account_form("/signup/credentials"),
         error=error,
         status_code=status_code,
     )
@@ -183,11 +235,41 @@ def login_page(error: str = "", *, status_code: int = 200, next_path: str = "/")
     )
 
 
-def account_page(username: str) -> HTMLResponse:
+def account_page(
+    username: str,
+    *,
+    can_invite: bool = False,
+    invite_url: str = "",
+    invite_token: str = "",
+) -> HTMLResponse:
+    invitation = ""
+    if can_invite:
+        fields = ""
+        if invite_url and invite_token:
+            fields = f"""<div class="invitation-fields">
+    <div>
+        <label for="invite-link">Invite link</label>
+        <input id="invite-link" type="url" value="{escape(invite_url, quote=True)}" readonly>
+    </div>
+    <div>
+        <label for="invite-token">Invite token</label>
+        <input id="invite-token" value="{escape(invite_token, quote=True)}" readonly>
+    </div>
+</div>"""
+        invitation = f"""<section class="invitation" aria-labelledby="invitation-heading">
+    <h2 id="invitation-heading">Invite someone</h2>
+    <p>Each invitation expires after 24 hours and creates one account.</p>
+    <form method="post" action="/auth/invitations">
+        <button type="submit">Create invitation</button>
+    </form>
+    {fields}
+</section>"""
+
     return _page(
         "Your account",
         f"You are signed in as {username}.",
-        """<form method="post" action="/auth/logout">
+        f"""{invitation}
+<form method="post" action="/auth/logout">
     <button type="submit">Sign out</button>
 </form>
 <p><a href="/">Back to projects</a></p>""",

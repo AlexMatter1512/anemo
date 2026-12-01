@@ -13,6 +13,7 @@ from psycopg.rows import DictRow
 logger = logging.getLogger(__name__)
 
 BOOTSTRAP_MAX_AGE = 60 * 60
+INVITE_MAX_AGE = 24 * 60 * 60
 SESSION_MAX_AGE = 24 * 60 * 60
 PASSWORD_MIN_LENGTH = 12
 PASSWORD_MAX_LENGTH = 256
@@ -51,6 +52,16 @@ def _password_hash(password: str, salt: bytes) -> bytes:
     )
 
 
+def _account_credentials(username: str, password: str) -> tuple[str, bytes, bytes]:
+    username = username.strip()
+    if not USERNAME_PATTERN.fullmatch(username):
+        raise AuthProblem(400, "Use 3 to 64 letters, numbers, dots, underscores, or hyphens for the username.")
+    if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
+        raise AuthProblem(400, f"Use {PASSWORD_MIN_LENGTH} to {PASSWORD_MAX_LENGTH} characters for the password.")
+    salt = secrets.token_bytes(16)
+    return username.lower(), salt, _password_hash(password, salt)
+
+
 def _bootstrap_required(db: Connection[DictRow]) -> bool:
     return db.execute("SELECT id FROM studio_users LIMIT 1").fetchone() is None
 
@@ -75,6 +86,11 @@ def initialize_auth() -> str | None:
             CREATE TABLE IF NOT EXISTS studio_sessions (
                 digest BYTEA PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES studio_users(id) ON DELETE CASCADE,
+                expires_at TIMESTAMPTZ NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS studio_invitations (
+                digest BYTEA PRIMARY KEY,
+                issuer_id TEXT NOT NULL REFERENCES studio_users(id) ON DELETE CASCADE,
                 expires_at TIMESTAMPTZ NOT NULL
             );
             """)
@@ -125,14 +141,7 @@ def _new_session(db: Connection[DictRow], user_id: str) -> str:
 def create_admin(token: str, username: str, password: str) -> str:
     if not validate_setup_token(token):
         raise AuthProblem(403, "The setup token is invalid or has expired.")
-    username = username.strip()
-    if not USERNAME_PATTERN.fullmatch(username):
-        raise AuthProblem(400, "Use 3 to 64 letters, numbers, dots, underscores, or hyphens for the username.")
-    if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
-        raise AuthProblem(400, f"Use {PASSWORD_MIN_LENGTH} to {PASSWORD_MAX_LENGTH} characters for the password.")
-
-    salt = secrets.token_bytes(16)
-    password_hash = _password_hash(password, salt)
+    username, salt, password_hash = _account_credentials(username, password)
     user_id = uid()
     with database(write=True) as db:
         claimed = db.execute(
@@ -147,10 +156,66 @@ def create_admin(token: str, username: str, password: str) -> str:
         db.execute(
             """INSERT INTO studio_users (id, username, role, password_salt, password_hash)
                VALUES (%s, %s, 'admin', %s, %s)""",
-            (user_id, username.lower(), salt, password_hash),
+            (user_id, username, salt, password_hash),
         )
         session = _new_session(db, user_id)
     logger.info("Studio administrator created user_id=%s", user_id)
+    return session
+
+
+def issue_invitation(issuer_id: str) -> str:
+    token = secrets.token_urlsafe(32)
+    with database(write=True) as db:
+        issued = db.execute(
+            """INSERT INTO studio_invitations (digest, issuer_id, expires_at)
+               SELECT %s, id, statement_timestamp() + make_interval(secs => %s)
+               FROM studio_users WHERE id = %s AND role = 'admin'
+               RETURNING issuer_id""",
+            (_token_digest(token), INVITE_MAX_AGE, issuer_id),
+        ).fetchone()
+        if issued is None:
+            raise AuthProblem(403, "Only the administrator can create invitations.")
+        db.execute("DELETE FROM studio_invitations WHERE expires_at <= statement_timestamp()")
+    logger.info("Studio invitation issued issuer_id=%s", issuer_id)
+    return token
+
+
+def validate_invitation(token: str) -> bool:
+    digest = _token_digest(token)
+    if digest is None:
+        return False
+    with database() as db:
+        return db.execute(
+            """SELECT 1 FROM studio_invitations
+               WHERE digest = %s AND expires_at > statement_timestamp()""",
+            (digest,),
+        ).fetchone() is not None
+
+
+def redeem_invitation(token: str, username: str, password: str) -> str:
+    if not validate_invitation(token):
+        raise AuthProblem(403, "The invitation is invalid, expired, or already used.")
+    username, salt, password_hash = _account_credentials(username, password)
+    user_id = uid()
+    with database(write=True) as db:
+        claimed = db.execute(
+            """DELETE FROM studio_invitations
+               WHERE digest = %s AND expires_at > statement_timestamp()
+               RETURNING issuer_id""",
+            (_token_digest(token),),
+        ).fetchone()
+        if claimed is None:
+            raise AuthProblem(403, "The invitation is invalid, expired, or already used.")
+        created = db.execute(
+            """INSERT INTO studio_users (id, username, role, password_salt, password_hash)
+               VALUES (%s, %s, 'member', %s, %s)
+               ON CONFLICT (username) DO NOTHING RETURNING id""",
+            (user_id, username, salt, password_hash),
+        ).fetchone()
+        if created is None:
+            raise AuthProblem(409, "That username is already taken.")
+        session = _new_session(db, user_id)
+    logger.info("Studio invitation redeemed issuer_id=%s user_id=%s", claimed["issuer_id"], user_id)
     return session
 
 

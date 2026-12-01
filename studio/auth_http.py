@@ -1,5 +1,7 @@
 """Gate the Studio HTTP app and serve its authentication forms."""
 
+import base64
+import hashlib
 import logging
 import os
 from collections import OrderedDict
@@ -19,10 +21,13 @@ import auth_pages
 import auth_repository as accounts
 
 router = APIRouter(prefix="/auth", include_in_schema=False)
+signup_router = APIRouter(include_in_schema=False)
 log = logging.getLogger(__name__)
 
+SIGNUP_PATH = "/signup"
+SIGNUP_CREDENTIALS_PATH = "/signup/credentials"
 AUTH_FORMS = {
-    "/auth/setup", "/auth/setup/admin", "/auth/login",
+    "/auth/setup", "/auth/setup/admin", "/auth/login", SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH,
 }
 PUBLIC_REQUESTS = {
     (method, path) for method in ("GET", "POST") for path in AUTH_FORMS
@@ -31,6 +36,9 @@ READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 SETUP_COOKIE_PATH = "/auth/setup/admin"
 AUTH_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+SIGNUP_SCRIPT_HASH = base64.b64encode(hashlib.sha256(auth_pages.SIGNUP_SCRIPT.encode()).digest()).decode()
+SIGNUP_CSP = f"{AUTH_CSP}; script-src 'sha256-{SIGNUP_SCRIPT_HASH}'"
+SIGNUP_COOKIE = "anemo-invitation"
 RETIRED_SERVICE_WORKER = """
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', (event) => {
@@ -78,6 +86,12 @@ def _next_path(value: str) -> str:
 
 def _redirect(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
+
+
+def _signed_in_response(request: Request, session: str, *, location: str = "/") -> RedirectResponse:
+    response = _redirect(location)
+    _set_cookie(response, request, _session_cookie(request), session, age=accounts.SESSION_MAX_AGE)
+    return response
 
 
 def _login_location(request: Request) -> str:
@@ -137,10 +151,10 @@ class AuthGate:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["Cache-Control"] = "private, no-store"
-                if path.startswith("/auth/"):
+                if path.startswith("/auth/") or path in (SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH):
                     # Preserve Origin on same-origin form submissions for the check below.
                     headers["Referrer-Policy"] = "same-origin"
-                    headers["Content-Security-Policy"] = AUTH_CSP
+                    headers["Content-Security-Policy"] = SIGNUP_CSP if path == SIGNUP_PATH else AUTH_CSP
             await send(message)
 
         try:
@@ -224,9 +238,8 @@ async def create_admin(request: Request):
                                  values.get("password", ""), limiter=request.state.password_checks)
     except accounts.AuthProblem as error:
         return auth_pages.admin_page(str(error), status_code=error.status)
-    response = _redirect("/")
+    response = _signed_in_response(request, session)
     _clear_cookie(response, request, "anemo-setup", path=SETUP_COOKIE_PATH)
-    _set_cookie(response, request, _session_cookie(request), session, age=accounts.SESSION_MAX_AGE)
     return response
 
 
@@ -248,14 +261,25 @@ async def login(request: Request):
     if session is None:
         log.info("Studio login rejected")
         return auth_pages.login_page("The username or password is incorrect.", status_code=401, next_path=next_path)
-    response = _redirect(next_path)
-    _set_cookie(response, request, _session_cookie(request), session, age=accounts.SESSION_MAX_AGE)
-    return response
+    return _signed_in_response(request, session, location=next_path)
 
 
 @router.get("/account")
 async def account(request: Request):
-    return auth_pages.account_page(request.state.user.username)
+    user = request.state.user
+    return auth_pages.account_page(user.username, can_invite=user.role == "admin")
+
+
+@router.post("/invitations")
+async def issue_invitation(request: Request):
+    user = request.state.user
+    try:
+        token = await run_in_threadpool(accounts.issue_invitation, user.id)
+    except accounts.AuthProblem as error:
+        raise HTTPException(error.status, str(error)) from None
+    return auth_pages.account_page(
+        user.username, can_invite=True, invite_url=f"{_origin(request)}{SIGNUP_PATH}#{token}", invite_token=token,
+    )
 
 
 @router.post("/logout")
@@ -264,6 +288,48 @@ async def logout(request: Request):
     await run_in_threadpool(accounts.revoke_session, request.cookies[name])
     response = _redirect("/auth/login")
     _clear_cookie(response, request, name)
+    return response
+
+
+@signup_router.get(SIGNUP_PATH)
+async def signup():
+    if await run_in_threadpool(accounts.bootstrap_required):
+        return _redirect("/auth/setup")
+    return auth_pages.signup_page()
+
+
+@signup_router.post(SIGNUP_PATH)
+async def verify_invitation(request: Request):
+    token = (await _form(request)).get("token", "").strip()
+    if not await run_in_threadpool(accounts.validate_invitation, token):
+        log.info("Studio invitation token rejected")
+        return auth_pages.signup_page("This invitation is invalid, expired, or already used.", status_code=403)
+    response = _redirect(SIGNUP_CREDENTIALS_PATH)
+    _set_cookie(response, request, SIGNUP_COOKIE, token, age=600, path=SIGNUP_CREDENTIALS_PATH)
+    return response
+
+
+@signup_router.get(SIGNUP_CREDENTIALS_PATH)
+async def signup_credentials(request: Request):
+    token = request.cookies.get(SIGNUP_COOKIE, "")
+    if not await run_in_threadpool(accounts.validate_invitation, token):
+        return _redirect(SIGNUP_PATH)
+    return auth_pages.signup_credentials_page()
+
+
+@signup_router.post(SIGNUP_CREDENTIALS_PATH)
+async def create_member(request: Request):
+    token = request.cookies.get(SIGNUP_COOKIE, "")
+    values = await _form(request)
+    try:
+        session = await run_sync(accounts.redeem_invitation, token, values.get("username", ""),
+                                 values.get("password", ""), limiter=request.state.password_checks)
+    except accounts.AuthProblem as error:
+        if error.status != 403:
+            return auth_pages.signup_credentials_page(str(error), status_code=error.status)
+        return _redirect(SIGNUP_PATH)
+    response = _signed_in_response(request, session)
+    _clear_cookie(response, request, SIGNUP_COOKIE, path=SIGNUP_CREDENTIALS_PATH)
     return response
 
 

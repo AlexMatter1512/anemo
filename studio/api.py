@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import auth_repository
-from auth_http import AuthGate, retire_service_worker, router as auth_router
+from auth_http import AuthGate, retire_service_worker, router as auth_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
 from routers.annotations import router as annotations_router
@@ -79,6 +79,7 @@ def health() -> dict[str, str]:
 
 
 app.include_router(auth_router)
+app.include_router(signup_router)
 app.add_api_route("/service-worker.js", retire_service_worker, methods=["GET"], include_in_schema=False)
 app.include_router(projects_router)
 app.include_router(annotations_router)
