@@ -5,6 +5,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "anemo-domain",
     "azure-storage-blob==12.31.1",
+    "cryptography==50.0.2",
     "fastapi==0.165.0",
     "pillow==13.0.0",
     "psycopg[binary]==3.3.3",
