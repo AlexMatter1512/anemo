@@ -7,10 +7,11 @@ from anemo_domain.store import Problem, database, uid
 from psycopg.types.json import Jsonb
 
 import agent_configuration as configuration
+import agent_species
 
 logger = logging.getLogger(__name__)
 ABANDONED = "The request was interrupted. You can try again."
-TURN_COLUMNS = "id, provider, model, prompt, answer, citations, activity, status, created_at"
+TURN_COLUMNS = "id, provider, model, prompt, answer, citations, activity, status, created_at, crop_evidence"
 IS_INTERRUPTED = "status = 'running' AND created_at <= statement_timestamp() - INTERVAL '5 minutes'"
 CHAT_COLUMNS = """c.id, c.project_id, p.name AS project_name, c.title, c.provider,
                   c.model, c.created_at, c.updated_at, u.username AS owner_name,
@@ -52,6 +53,7 @@ def initialize_agent_history() -> None:
             ALTER TABLE studio_agent_turns ADD COLUMN IF NOT EXISTS chat_id TEXT REFERENCES studio_agent_chats(id);
             ALTER TABLE studio_agent_turns ADD COLUMN IF NOT EXISTS activity JSONB NOT NULL
                 DEFAULT '{"thinking":[],"tools":[]}';
+            ALTER TABLE studio_agent_turns ADD COLUMN IF NOT EXISTS crop_evidence JSONB;
 
             WITH legacy AS (
                 SELECT DISTINCT ON (t.user_id, t.project_id)
@@ -175,12 +177,18 @@ def history(user_id: str, chat_id: str, *, administrator: bool = False,
                 ORDER BY created_at DESC, id DESC LIMIT 100""",
             (chat_id,),
         ).fetchall()
-    return chat, [_current_turn(row) for row in reversed(rows)]
+    return chat, [_public_turn(row, chat_id) for row in reversed(rows)]
 
 
-def _current_turn(row: dict) -> dict:
-    if row.pop("interrupted"):
+def _public_turn(row: dict, chat_id: str) -> dict:
+    if row.pop("interrupted", False):
         row.update(status="failed", answer=ABANDONED)
+    if evidence := row.pop("crop_evidence"):
+        start = f"/api/agent/chats/{chat_id}/turns/{row['id']}/attachments"
+        row["attachments"] = [
+            {"href": f"{start}/{index}.jpg", "label": f"Crop {index + 1}"}
+            for index in range(len(evidence["crops"]))
+        ]
     return row
 
 
@@ -193,7 +201,21 @@ def turn_progress(user_id: str, chat_id: str, turn_id: str) -> dict:
         ).fetchone()
     if row is None:
         raise Problem(404, "Request does not exist.")
-    return _current_turn(row)
+    return _public_turn(row, chat_id)
+
+
+def crop_attachment(user_id: str, chat_id: str, turn_id: str, index: int, *, administrator: bool = False):
+    with database() as db:
+        chat = _chat(db, user_id, chat_id, administrator=administrator)
+        row = db.execute(
+            """SELECT crop_evidence FROM studio_agent_turns
+               WHERE chat_id = %s AND id = %s AND project_id = %s""",
+            (chat_id, turn_id, chat["project_id"]),
+        ).fetchone()
+    evidence = row["crop_evidence"] if row else None
+    if not evidence or not 0 <= index < len(evidence["crops"]):
+        raise Problem(404, "Chat attachment does not exist.")
+    return evidence, evidence["crops"][index]
 
 
 def save_activity(user_id: str, chat_id: str, turn_id: str, activity: dict) -> None:
@@ -209,7 +231,8 @@ def save_activity(user_id: str, chat_id: str, turn_id: str, activity: dict) -> N
                        user_id, chat_id, turn_id, error.sqlstate)
 
 
-def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effort: str = ""):
+def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effort: str = "",
+          species_crops: dict | None = None):
     with database(write=True) as db:
         chat = _chat(db, user_id, chat_id)
         project_id, provider, model = chat["project_id"], chat["provider"], chat["model"]
@@ -223,9 +246,10 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effor
             (user_id, turn_id),
         ).fetchone()
         if previous:
-            if (previous.pop("chat_id"), previous["prompt"]) != (chat_id, prompt):
+            selection = (previous["crop_evidence"] or {}).get("selection")
+            if (previous.pop("chat_id"), previous["prompt"], selection) != (chat_id, prompt, species_crops):
                 raise Problem(409, "That request ID has already been used.")
-            return previous, chat, None
+            return _public_turn(previous, chat_id), chat, None
         if reasoning_effort and reasoning_effort not in configuration.reasoning_efforts(provider, model):
             raise Problem(422, "This model does not support the selected thinking effort.")
         if db.execute(
@@ -236,8 +260,13 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effor
             raise Problem(429, "You have reached your daily agent request limit.")
         credentials = configuration.model_credentials(db, user_id, provider, model)
         round_limit = configuration.round_limit(db, provider, model)
+        evidence = None
+        if species_crops is not None:
+            if db.execute("SELECT 1 FROM studio_agent_turns WHERE chat_id = %s LIMIT 1", (chat_id,)).fetchone():
+                raise Problem(409, "Start a new chat for these species crops.")
+            evidence = agent_species.resolve(db, project_id, species_crops)
         recent = db.execute(
-            """SELECT prompt, answer FROM studio_agent_turns
+            """SELECT prompt, answer, crop_evidence FROM studio_agent_turns
                WHERE chat_id = %s AND status = 'complete'
                ORDER BY created_at DESC, id DESC LIMIT 8""",
             (chat_id,),
@@ -250,14 +279,14 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str, reasoning_effor
             (chat_id, " ".join(prompt.split())[:72], chat_id),
         )
         row = db.execute(
-            f"""INSERT INTO studio_agent_turns (user_id, id, project_id, chat_id, provider, model, prompt, status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'running') RETURNING {TURN_COLUMNS}""",
-            (user_id, turn_id, project_id, chat_id, provider, model, prompt),
+            f"""INSERT INTO studio_agent_turns (user_id, id, project_id, chat_id, provider, model, prompt, status, crop_evidence)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'running', %s) RETURNING {TURN_COLUMNS}""",
+            (user_id, turn_id, project_id, chat_id, provider, model, prompt, Jsonb(evidence) if evidence else None),
         ).fetchone()
         chat = _chat(db, user_id, chat_id)
     logger.info("Agent request reserved user_id=%s project_id=%s chat_id=%s turn_id=%s provider=%s",
                 user_id, project_id, chat_id, turn_id, provider)
-    return row, chat, (credentials, list(reversed(recent)), round_limit)
+    return _public_turn(row, chat_id), chat, (credentials, list(reversed(recent)), round_limit, evidence)
 
 
 def finish(user_id: str, chat_id: str, turn_id: str, status: str, answer: str, citations: list[dict]):
@@ -273,4 +302,4 @@ def finish(user_id: str, chat_id: str, turn_id: str, status: str, answer: str, c
             ).fetchone()
         chat = _chat(db, user_id, chat_id)
     logger.info("Agent request finished user_id=%s turn_id=%s status=%s", user_id, turn_id, row["status"])
-    return row, chat
+    return _public_turn(row, chat_id), chat

@@ -25,6 +25,7 @@ TOKEN_LIMITS = {"low": 8192, "medium": 16384, "high": 32768}
 TOOL_NAMES = {tool["function"]["name"] for tool in TOOLS}
 EVIDENCE_INSTRUCTIONS = """You help a biologist review the current Anemo project.
 Use video tools for claims about footage. Motion scores help find footage to review and are not species evidence.
+Use any attached images as evidence for what is visible in them.
 Inspect actual frames to support species observations. Explain uncertainty and distinguish sampled frames from continuous coverage.
 Cite specific frames with Markdown links using exact relative href values from the evidence. Never invent timestamps, links, or findings.
 When requesting tools, you may include a brief user-facing note about what you are checking.
@@ -208,17 +209,21 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
             system_prompt: str, recent: list[dict], prompt: str, turn_id: str,
             report: Callable[[dict], None] | None = None,
             round_limit: int = DEFAULT_ROUND_LIMIT, enabled_tools: list[str] | None = None,
-            reasoning_effort: str = "", on_text: Callable[[str], None] | None = None) -> tuple[str, list[dict]]:
+            reasoning_effort: str = "", on_text: Callable[[str], None] | None = None,
+            attached_images: list[dict] | None = None) -> tuple[str, list[dict]]:
     messages = [{"role": "system", "content": (
         EVIDENCE_INSTRUCTIONS + "\nProject name: " + json.dumps(project_name)
         + ("\n\nTeam guidance:\n" + system_prompt if system_prompt else "")
     )}]
+    def user_message(text: str, images: list[dict] | None) -> dict:
+        return {"role": "user", "content": [{"type": "text", "text": text}, *images] if images else text}
+
     for turn in recent:
         messages.extend([
-            {"role": "user", "content": turn["prompt"]},
+            user_message(turn["prompt"], turn.get("images")),
             {"role": "assistant", "content": turn["answer"]},
         ])
-    messages.append({"role": "user", "content": prompt})
+    messages.append(user_message(prompt, attached_images))
 
     evidence = ProjectTools(project_id)
     thinking = []
@@ -241,7 +246,7 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
     deadline = monotonic() + TIME_BUDGET
     for attempt in range(1, round_limit + 1):
         tools = available_tools if remaining_calls and attempt < round_limit else []
-        if not tools:
+        if not tools and (available_tools or not attached_images):
             messages.append({"role": "user", "content": (
                 "The video tools are unavailable for this step. Answer now with any evidence already collected "
                 "and explain what the evidence cannot establish. Do not request further tools."

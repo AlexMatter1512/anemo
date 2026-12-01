@@ -16,6 +16,23 @@ def streamed_calls(*deltas):
 
 
 class ToolStreamTests(unittest.TestCase):
+    def test_attachment_prompt_is_the_last_user_message(self):
+        prompt = "identify the specie from the pictures"
+        images = [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,fixture{index}"}}
+            for index in range(3)
+        ]
+        with patch.object(agent_chat, "_completion", return_value={"content": "Species uncertain."}) as complete:
+            answer, _ = agent_chat.respond(
+                project_id="fixture", project_name="Fixture", provider="gemini", model="fixture",
+                key="fixture", system_prompt="", recent=[], prompt=prompt, turn_id="fixture",
+                enabled_tools=[], attached_images=images,
+            )
+        self.assertEqual(answer, "Species uncertain.")
+        messages, tools = complete.call_args.args[3:5]
+        self.assertEqual(tools, [])
+        self.assertEqual(messages[-1], {"role": "user", "content": [{"type": "text", "text": prompt}, *images]})
+
     def test_gemini_calls_without_unique_indices_preserve_ids_and_signature(self):
         first = {
             "id": "call_1", "type": "function",

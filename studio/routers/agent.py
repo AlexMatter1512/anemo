@@ -8,15 +8,17 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
+from anemo_domain import store
 from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from starlette.concurrency import run_in_threadpool
 
 import agent_chat
 import agent_configuration
 import agent_repository
+import agent_species
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ running_turns: set[asyncio.Task] = set()
 ToolName = Literal["list_videos", "motion_intervals", "inspect_frame", "inspect_frame_range"]
 PROJECT_ID_PATTERN = r"^[A-Za-z0-9._-]{1,140}$"
 ProjectQuery = Annotated[str | None, Query(pattern=PROJECT_ID_PATTERN)]
+EvidenceId = Annotated[str, StringConstraints(pattern=PROJECT_ID_PATTERN)]
 
 
 class ChatModel(BaseModel):
@@ -35,11 +38,21 @@ class ChatCreate(ChatModel):
     project_id: Annotated[str, StringConstraints(pattern=PROJECT_ID_PATTERN)]
 
 
+class SpeciesCrops(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    build_id: EvidenceId
+    revision: int = Field(ge=0, strict=True)
+    track_id: EvidenceId
+    crop_ids: list[EvidenceId] = Field(min_length=1, max_length=3)
+
+
 class AgentRequest(BaseModel):
     request_id: UUID
     prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     tools: Annotated[list[ToolName], Field(max_length=4)] | None = None
     reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    species_crops: SpeciesCrops | None = None
 
     @field_validator("prompt")
     @classmethod
@@ -86,12 +99,32 @@ def turn_progress(request: Request, chat_id: str, request_id: UUID) -> dict:
     return {"turn": agent_repository.turn_progress(request.state.user.id, chat_id, str(request_id))}
 
 
+@router.get("/api/agent/chats/{chat_id}/turns/{request_id}/attachments/{index}.jpg")
+def attachment(request: Request, chat_id: str, request_id: UUID, index: int) -> Response:
+    user = request.state.user
+    video, crop = agent_repository.crop_attachment(
+        user.id, chat_id, str(request_id), index, administrator=user.role == "admin",
+    )
+    return Response(agent_species.crop_jpeg(video, crop), media_type="image/jpeg")
+
+
+def _prepare(user_id: str, chat_id: str, body: AgentRequest):
+    return agent_repository.begin(
+        user_id, chat_id, str(body.request_id), body.prompt, body.reasoning_effort,
+        body.species_crops.model_dump() if body.species_crops is not None else None,
+    )
+
+
+def _images(evidence: dict | None) -> list[dict]:
+    return [agent_species.image_part(evidence, crop) for crop in evidence["crops"]] if evidence else []
+
+
 def _send(user_id: str, chat_id: str, body: AgentRequest, prepared: tuple,
           emit: Callable[[dict], None] | None = None) -> dict:
     turn, chat, reservation = prepared
     if reservation is None:
         return {"turn": turn, "chat": chat}
-    (key, system_prompt), recent, round_limit = reservation
+    (key, system_prompt), recent, round_limit, evidence = reservation
     activity = turn["activity"]
     partial_answer = ""
     last_text_at = 0.0
@@ -116,14 +149,18 @@ def _send(user_id: str, chat_id: str, body: AgentRequest, prepared: tuple,
 
     status = "complete"
     try:
+        for item in recent:
+            if old_evidence := item.pop("crop_evidence"):
+                item["images"] = _images(old_evidence)
         answer, citations = agent_chat.respond(
             project_id=chat["project_id"], project_name=chat["project_name"],
             provider=turn["provider"], model=turn["model"],
             key=key, system_prompt=system_prompt, recent=recent, prompt=body.prompt, turn_id=turn["id"],
-            round_limit=round_limit, enabled_tools=body.tools, reasoning_effort=body.reasoning_effort,
+            round_limit=round_limit, enabled_tools=[] if evidence else body.tools, reasoning_effort=body.reasoning_effort,
+            attached_images=_images(evidence),
             report=report, on_text=on_text if emit is not None else None,
         )
-    except agent_chat.ProviderProblem as error:
+    except (agent_chat.ProviderProblem, store.Problem, store.ArtifactMissing, store.ArtifactUnavailable) as error:
         status, answer, citations = "failed", str(error), []
     except Exception as error:
         logger.error("Agent request failed user_id=%s chat_id=%s turn_id=%s error_type=%s",
@@ -136,16 +173,14 @@ def _send(user_id: str, chat_id: str, body: AgentRequest, prepared: tuple,
 @router.post("/api/agent/chats/{chat_id}/turns")
 def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
     user_id = request.state.user.id
-    prepared = agent_repository.begin(user_id, chat_id, str(body.request_id), body.prompt, body.reasoning_effort)
+    prepared = _prepare(user_id, chat_id, body)
     return _send(user_id, chat_id, body, prepared)
 
 
 @router.post("/api/agent/chats/{chat_id}/turns/stream")
 async def stream_turn(request: Request, chat_id: str, body: AgentRequest) -> StreamingResponse:
     user_id = request.state.user.id
-    prepared = await run_in_threadpool(
-        agent_repository.begin, user_id, chat_id, str(body.request_id), body.prompt, body.reasoning_effort,
-    )
+    prepared = await run_in_threadpool(_prepare, user_id, chat_id, body)
     turn, chat, reservation = prepared
     queue: asyncio.Queue[tuple[str, bool]] = asyncio.Queue(maxsize=1)
     loop = asyncio.get_running_loop()

@@ -5,8 +5,6 @@ import json
 import logging
 import os
 import socket
-from base64 import b64encode
-from io import BytesIO
 from threading import Event
 from time import monotonic
 from typing import Annotated
@@ -14,7 +12,6 @@ from typing import Annotated
 from anemo_domain import fish_identification, store
 from anemo_domain.azure_storage import connection_string
 from anemo_domain.job_routing import HEARTBEAT_ID_PREFIX, ROLE_QUEUES, WORKER_HEARTBEAT
-from PIL import Image
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from temporalio import activity
@@ -27,7 +24,7 @@ from temporalio.worker import Worker
 import agent_chat
 import agent_configuration as configuration
 import agent_repository
-from agent_tools import MAX_IMAGE_BYTES, _read_artifact
+from agent_species import image_part
 
 logger = logging.getLogger(__name__)
 TASK_QUEUE = ROLE_QUEUES["provider"]
@@ -100,22 +97,6 @@ def _inputs(spec):
         if selections.get(track["id"])
     ]
     return job, video, params, tracks
-
-
-def _crop_url(video, crop) -> str:
-    frame = crop["frame"]
-    if not isinstance(frame, int) or not 0 <= frame < video["frame_count"]:
-        raise store.Problem(422, "A selected crop is outside this video.")
-    data = _read_artifact(f"{video['media_key']}/frames/{frame:06d}.jpg", MAX_IMAGE_BYTES)
-    with Image.open(BytesIO(data), formats=["JPEG"]) as image, BytesIO() as output:
-        left, top, right, bottom = crop["crop_box"]
-        if not (image.width * image.height <= 32_000_000 and 0 <= left < right <= image.width
-                and 0 <= top < bottom <= image.height):
-            raise store.Problem(422, "A selected crop has invalid image bounds.")
-        region = image.crop((left, top, right, bottom)).convert("RGB")
-        region.thumbnail((960, 960))
-        region.save(output, "JPEG", quality=83)
-        return "data:image/jpeg;base64," + b64encode(output.getvalue()).decode("ascii")
 
 
 def _parse_prediction(message: dict, track: dict, settings: dict) -> dict:
@@ -193,10 +174,7 @@ def _classify(job, video, track, settings, stop: Event) -> dict:
     selected = track["selected"]
     if not 1 <= len(selected) <= 3 or len(set(selected)) != len(selected) or not set(selected) <= candidates.keys():
         raise store.Problem(422, "Choose one to three distinct crops for this track.")
-    images = [
-        {"type": "image_url", "image_url": {"url": _crop_url(video, candidates[crop_id])}}
-        for crop_id in selected
-    ]
+    images = [image_part(video, candidates[crop_id]) for crop_id in selected]
     if stop.is_set():
         raise store.Problem(409, "This identification was cancelled.")
     provider, model = settings["identification_provider"], settings["identification_model_id"]
@@ -279,7 +257,7 @@ async def identify_with_provider(spec: dict) -> dict:
         raise
     except (store.Problem, agent_chat.ProviderProblem) as error:
         raise ApplicationError(str(error), non_retryable=True) from None
-    except (FileNotFoundError, store.ArtifactMissing, KeyError, TypeError, ValueError, Image.DecompressionBombError):
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
         raise ApplicationError("Could not read the selected crop evidence.", non_retryable=True) from None
 
 
