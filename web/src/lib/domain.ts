@@ -128,12 +128,12 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(
+export async function apiResponse(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<Response> {
   const form = body instanceof FormData;
   const res = await fetch("/api" + path, {
     method,
@@ -161,6 +161,16 @@ export async function api<T>(
       res.status,
     );
   }
+  return res;
+}
+
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const res = await apiResponse(path, method, body, signal);
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }

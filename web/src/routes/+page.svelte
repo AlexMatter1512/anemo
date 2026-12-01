@@ -2,16 +2,14 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { toggleMode } from 'mode-watcher';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import Film from '@lucide/svelte/icons/film';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
-	import Plus from '@lucide/svelte/icons/plus';
 	import Search from '@lucide/svelte/icons/search';
 	import ProjectWorkspace from '#lib/components/ProjectWorkspace.svelte';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
+	import WorkspaceActions from '#lib/components/WorkspaceActions.svelte';
 	import type { Project, Route, View } from '#lib/domain.js';
-	import { settingsHref } from '#lib/settings.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -113,22 +111,18 @@
 </svelte:head>
 
 {#if selectedProject}
-	{#key selectedProject.id}<ProjectWorkspace project={selectedProject} projects={projects ?? []} {route} />{/key}
+	{#key selectedProject.id}
+		<ProjectWorkspace project={selectedProject} projects={projects ?? []} {route} onNewProject={startProject} />
+	{/key}
 {:else}
 <div class="min-h-screen bg-muted/30">
 	<header class="border-b bg-background">
 		<div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
-			<a href={resolve('/')} class="flex items-center gap-2.5 rounded-md font-semibold tracking-tight">
-				<span class="grid size-8 place-items-center rounded-md bg-primary text-primary-foreground"><Film class="size-4" aria-hidden="true" /></span>
-				Anemo Studio
+			<a href={resolve('/')} class="flex min-w-0 items-center gap-2.5 rounded-md font-semibold tracking-tight">
+				<span class="grid size-8 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground"><Film class="size-4" aria-hidden="true" /></span>
+				<span class="truncate">Anemo Studio</span>
 			</a>
-			<div class="flex items-center gap-2">
-				<Button href={settingsHref()} variant="outline" size="sm">Settings</Button>
-				<Button variant="outline" size="sm" onclick={toggleMode}>
-					<span class="dark:hidden">Dark mode</span>
-					<span class="hidden dark:inline">Light mode</span>
-				</Button>
-			</div>
+			<WorkspaceActions canCreate={projects != null} onNewProject={startProject} />
 		</div>
 	</header>
 
@@ -149,12 +143,7 @@
 				<p class="mt-2 text-sm text-muted-foreground">Choose a project from the list.</p>
 			{/if}
 		{:else}
-			<div class="mb-6 flex flex-wrap items-center justify-between gap-3">
-				<h1 class="text-3xl font-semibold tracking-tight">Projects</h1>
-				<Button aria-haspopup="dialog" disabled={projects == null} onclick={startProject}>
-					<Plus aria-hidden="true" /> New project
-				</Button>
-			</div>
+			<h1 class="mb-6 text-3xl font-semibold tracking-tight">Projects</h1>
 			{#if projects === undefined}
 				<Card.Root size="sm"><Card.Content><p role="status" class="text-sm text-muted-foreground">Loading projects…</p></Card.Content></Card.Root>
 			{:else if projects === null}
@@ -178,7 +167,7 @@
 					<Input type="search" aria-label="Search projects" placeholder="Search projects" class="bg-background pl-9" bind:value={query} />
 				</div>
 				{#if matchingProjects.length}
-					<ul class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Projects">
+					<ul class="grid gap-3 @min-[40rem]/workspace:grid-cols-2 @5xl/workspace:grid-cols-3" aria-label="Projects">
 						{#each matchingProjects as project (project.id)}
 							<li class="min-w-0">
 								<Card.Root class="h-full gap-0 py-0 hover:border-primary/40 focus-within:ring-2 focus-within:ring-ring">
@@ -203,23 +192,24 @@
 					</Card.Content></Card.Root>
 				{/if}
 			{/if}
-			{#if creating}
-				<ResourceDialog title="New project" busy={submitting} close={() => (creating = false)}>
-					<form class="grid gap-4" onsubmit={createProject}>
-						<label class="grid gap-1.5 text-sm font-medium">
-							Project name
-							<Input name="name" bind:value={name} required maxlength={140} disabled={submitting}
-								aria-invalid={formError?.invalidName || undefined}
-								aria-describedby={formError?.invalidName ? 'create-project-error' : undefined} />
-						</label>
-						{#if formError}<p id="create-project-error" role="alert" class="text-sm text-destructive">{formError.message}</p>{/if}
-						<div class="flex justify-end"><Button type="submit" disabled={submitting || !name.trim()}>
-							{submitting ? 'Creating…' : 'Create project'}
-						</Button></div>
-					</form>
-				</ResourceDialog>
-			{/if}
 		{/if}
 	</main>
 </div>
+{/if}
+
+{#if creating}
+	<ResourceDialog title="New project" busy={submitting} close={() => (creating = false)}>
+		<form class="grid gap-4" onsubmit={createProject}>
+			<label class="grid gap-1.5 text-sm font-medium">
+				Project name
+				<Input name="name" bind:value={name} required maxlength={140} disabled={submitting}
+					aria-invalid={formError?.invalidName || undefined}
+					aria-describedby={formError?.invalidName ? 'create-project-error' : undefined} />
+			</label>
+			{#if formError}<p id="create-project-error" role="alert" class="text-sm text-destructive">{formError.message}</p>{/if}
+			<div class="flex justify-end"><Button type="submit" disabled={submitting || !name.trim()}>
+				{submitting ? 'Creating…' : 'Create project'}
+			</Button></div>
+		</form>
+	</ResourceDialog>
 {/if}

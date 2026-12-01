@@ -2,7 +2,6 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
-	import { toggleMode } from 'mode-watcher';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -11,26 +10,23 @@
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 	import Menu from '@lucide/svelte/icons/menu';
-	import MessageCircle from '@lucide/svelte/icons/message-circle';
-	import Moon from '@lucide/svelte/icons/moon';
-	import Plus from '@lucide/svelte/icons/plus';
-	import Sun from '@lucide/svelte/icons/sun';
 	import Workflow from '@lucide/svelte/icons/workflow';
 	import FishWorkspace from '#lib/components/FishWorkspace.svelte';
 	import Resources from '#lib/components/Resources.svelte';
 	import VideoDesk from '#lib/components/VideoDesk.svelte';
 	import VideoLibrary from '#lib/components/VideoLibrary.svelte';
+	import WorkspaceActions from '#lib/components/WorkspaceActions.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
-	import { agentHref } from '#lib/agent-chat.svelte.js';
 	import { api, ApiError, isActive, jobLabel, projectUrl, readable } from '#lib/domain.js';
 	import type { Detail, Job, Project, Route, Video } from '#lib/domain.js';
-	import { settingsHref } from '#lib/settings.js';
 
-	let { project, projects, route }: { project: Project; projects: Project[]; route: Route } = $props();
+	let { project, projects, route, onNewProject }: {
+		project: Project; projects: Project[]; route: Route; onNewProject: () => void;
+	} = $props();
 	const sections = [
 		{ view: 'overview', label: 'Overview', icon: LayoutDashboard },
 		{ view: 'videos', label: 'Video library', icon: Film },
@@ -176,20 +172,11 @@
 				{#if view === 'jobs' && activeJobs}<i class="ml-auto size-1.5 rounded-full bg-sidebar-primary" aria-label="Active jobs"></i>{/if}
 			</Button>
 		{/each}
-		<Button
-			href={agentHref(project.id)}
-			variant="ghost"
-			class="h-10 w-full justify-start gap-2.5 px-3 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
-			onclick={() => (mobileNavigation = false)}
-		>
-			<MessageCircle aria-hidden="true" />
-			Agent
-		</Button>
 	</nav>
 {/snippet}
 
-<div class="min-h-dvh bg-muted/30 md:grid md:grid-cols-[14rem_minmax(0,1fr)]">
-	<aside class="sticky top-0 hidden h-dvh flex-col border-r border-sidebar-border bg-sidebar px-4 py-6 text-sidebar-foreground md:flex">
+<div class="min-h-dvh bg-muted/30 @3xl/workspace:grid @3xl/workspace:grid-cols-[14rem_minmax(0,1fr)]">
+	<aside class="sticky top-0 hidden h-dvh flex-col border-r border-sidebar-border bg-sidebar px-4 py-6 text-sidebar-foreground @3xl/workspace:flex">
 		<a href={resolve('/')} class="flex items-center gap-2.5 rounded-md px-2 font-semibold tracking-tight">
 			<span class="grid size-7 place-items-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground"><Film class="size-4" /></span>
 			Anemo Studio
@@ -205,7 +192,7 @@
 			<div class="mx-auto flex min-h-15 max-w-7xl items-center justify-between gap-3 px-4 sm:px-7">
 				<div class="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
 					<Dialog.Root bind:open={mobileNavigation}>
-						<Dialog.Trigger class="grid size-8 shrink-0 place-items-center rounded-md border md:hidden" aria-label="Open navigation"><Menu class="size-4" /></Dialog.Trigger>
+						<Dialog.Trigger class="grid size-8 shrink-0 place-items-center rounded-md border @3xl/workspace:hidden" aria-label="Open navigation"><Menu class="size-4" /></Dialog.Trigger>
 						<Dialog.Content class="border-sidebar-border bg-sidebar text-sidebar-foreground">
 							<Dialog.Title>Workspace navigation</Dialog.Title>
 							{@render navigation()}
@@ -216,13 +203,7 @@
 					<ChevronRight class="hidden size-3 sm:block" />
 					<span class="truncate font-medium text-foreground">{pageTitle}</span>
 				</div>
-				<div class="flex shrink-0 items-center gap-2">
-					<Button href={`${resolve('/')}#project-name`} variant="outline" size="sm" class="hidden sm:inline-flex"><Plus /> New project</Button>
-					<Button href={settingsHref()} variant="outline" size="sm">Settings</Button>
-					<Button variant="outline" size="icon-sm" aria-label="Toggle color theme" onclick={toggleMode}>
-						<Moon class="dark:hidden" /><Sun class="hidden dark:inline" />
-					</Button>
-				</div>
+				<WorkspaceActions projectId={project.id} {onNewProject} />
 			</div>
 		</header>
 
@@ -238,7 +219,7 @@
 			{:else if route.view === 'overview'}
 				<VideoLibrary projectId={project.id} projectName={project.name} {projects} {href} onVideosChanged={refreshAfterVideoChange}>
 					{#snippet overview()}
-						<div class="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+						<div class="mb-5 grid grid-cols-2 gap-3 @5xl/workspace:grid-cols-4">
 							{#each [
 									{ title: 'Videos', count: detail?.videos.length, view: 'videos' },
 									{ title: 'Datasets', count: hasProjectDetails ? detail?.datasets.length : undefined, view: 'datasets' },

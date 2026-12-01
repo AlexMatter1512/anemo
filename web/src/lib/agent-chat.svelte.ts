@@ -1,11 +1,21 @@
 import { resolve } from '$app/paths';
 import { createContext } from 'svelte';
-import { api, ApiError, errorText, type Project } from './domain.js';
+import { api, apiResponse, ApiError, errorText, type Project } from './domain.js';
 
 export type AgentModel = {
 	provider: 'openai' | 'gemini';
 	model: string;
+	reasoning_efforts?: string[];
 };
+
+export const agentTools = [
+	{ id: 'list_videos', label: 'List project videos' },
+	{ id: 'motion_intervals', label: 'Read motion analysis' },
+	{ id: 'inspect_frame', label: 'Inspect a frame' },
+	{ id: 'inspect_frame_range', label: 'Sample a range of frames' }
+] as const;
+
+type AgentTool = typeof agentTools[number]['id'];
 
 export type AgentCitation = {
 	href: string;
@@ -49,9 +59,10 @@ type ModelCatalog = {
 	used_today: number;
 };
 
-type AgentRequest = { prompt: string; request_id: string };
+type AgentRequest = { prompt: string; request_id: string; tools: AgentTool[]; reasoning_effort: string };
 type ChatDetail = { chat: AgentChatSummary; turns: AgentTurn[] };
 type ChatReply = { chat: AgentChatSummary };
+type StreamRecord = { turn?: AgentTurn; chat?: AgentChatSummary; replay?: boolean; error?: string };
 
 export const modelKey = ({ provider, model }: AgentModel) => `${provider}:${model}`;
 export const providerName = { openai: 'OpenAI', gemini: 'Gemini' };
@@ -59,11 +70,10 @@ const chatPath = (id: string) => '/agent/chats/' + encodeURIComponent(id);
 const storedChatKey = 'anemo:agent:current';
 
 export function agentHref(projectId = '', chatId = '') {
-	const route = `${resolve('/agent')}/`;
-	const query = new URLSearchParams();
+	const query = new URLSearchParams({ agent: '1' });
 	if (projectId) query.set('project', projectId);
 	if (chatId) query.set('chat', chatId);
-	return query.size ? `${route}?${query}` : route;
+	return `${resolve('/')}?${query}`;
 }
 
 export function frameHref(citation: AgentCitation, projectId: string) {
@@ -78,6 +88,8 @@ export function frameHref(citation: AgentCitation, projectId: string) {
 class Conversation {
 	projectId = $state('');
 	modelId = $state('');
+	reasoningEffort = $state('');
+	enabledTools = $state<AgentTool[]>(agentTools.map(({ id }) => id));
 	summary = $state.raw<AgentChatSummary>();
 	turns = $state.raw<AgentTurn[]>([]);
 	#draft = $state('');
@@ -89,7 +101,7 @@ class Conversation {
 	sendError = $state('');
 	modelSaving = $state(false);
 	modelSaveError = $state('');
-	#pending?: AgentRequest & { modelId: string };
+	#pending?: { key: string; request: AgentRequest };
 	#onSummary: (summary: AgentChatSummary) => void;
 
 	constructor(projectId: string, modelId: string, onSummary: (summary: AgentChatSummary) => void) {
@@ -114,6 +126,11 @@ class Conversation {
 		if (revision === this.#draftRevision) this.draft = value;
 	}
 
+	selectModel(id: string) {
+		if (id !== this.modelId) this.reasoningEffort = '';
+		this.modelId = id;
+	}
+
 	applySummary(summary: AgentChatSummary, expectedId?: string) {
 		if (!summary.id || (expectedId !== undefined && summary.id !== expectedId)
 			|| (this.projectId && summary.project_id !== this.projectId)) {
@@ -121,7 +138,7 @@ class Conversation {
 		}
 		this.summary = summary;
 		this.projectId = summary.project_id;
-		this.modelId = modelKey(summary);
+		this.selectModel(modelKey(summary));
 		this.#onSummary(summary);
 	}
 
@@ -143,11 +160,12 @@ class Conversation {
 	}
 
 	pendingRequest(prompt: string): AgentRequest {
-		const pending = this.#pending?.prompt === prompt && this.#pending.modelId === this.modelId
-			? this.#pending
-			: { modelId: this.modelId, prompt, request_id: crypto.randomUUID() };
-		this.#pending = pending;
-		return { prompt: pending.prompt, request_id: pending.request_id };
+		const options = { prompt, tools: [...this.enabledTools].sort(), reasoning_effort: this.reasoningEffort };
+		const key = JSON.stringify([this.modelId, options]);
+		if (this.#pending?.key !== key) {
+			this.#pending = { key, request: { ...options, request_id: crypto.randomUUID() } };
+		}
+		return this.#pending.request;
 	}
 
 	updateTurn(turn: AgentTurn) {
@@ -170,39 +188,33 @@ class Conversation {
 	}
 }
 
-function waitForProgress(signal: AbortSignal) {
-	return new Promise<void>((resolve) => {
-		if (signal.aborted) {
-			resolve();
-			return;
+async function streamTurn(id: string, request: AgentRequest, onRecord: (record: StreamRecord) => void) {
+	const response = await apiResponse(chatPath(id) + '/turns/stream', 'POST', request);
+	if (!response.body) throw new Error('The agent response could not be read.');
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = '';
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) throw new Error('The connection to the agent was interrupted. Try again.');
+			buffer += decoder.decode(value, { stream: true });
+			const records = buffer.split('\n');
+			buffer = records.pop() ?? '';
+			for (const line of records) {
+				if (!line.trim()) continue;
+				const record = JSON.parse(line) as StreamRecord;
+				if (record.error) throw new Error(record.error);
+				if (!record.turn || record.turn.id !== request.request_id) {
+					throw new Error('The agent returned a different request.');
+				}
+				onRecord(record);
+				if (record.replay || record.turn.status !== 'running') return record.turn;
+			}
 		}
-		const timer = setTimeout(finish, 700);
-		signal.addEventListener('abort', finish, { once: true });
-
-		function finish() {
-			clearTimeout(timer);
-			signal.removeEventListener('abort', finish);
-			resolve();
-		}
-	});
-}
-
-async function pollTurn(id: string, requestId: string, signal: AbortSignal, onTurn: (turn: AgentTurn) => void) {
-	const path = chatPath(id) + '/turns/' + encodeURIComponent(requestId);
-	while (!signal.aborted) {
-		await waitForProgress(signal);
-		if (signal.aborted) return;
-		try {
-			const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-			const { turn } = await api<{ turn: AgentTurn }>(path, 'GET', undefined, requestSignal);
-			if (signal.aborted) return;
-			if (turn.id !== requestId) continue;
-			onTurn(turn);
-			if (turn.status !== 'running') return;
-		} catch (error) {
-			// A running send can precede its persisted row. Its response is the source of send errors.
-			if (error instanceof ApiError && [401, 403].includes(error.status)) return;
-		}
+	} finally {
+		void reader.cancel().catch(() => undefined);
+		reader.releaseLock();
 	}
 }
 
@@ -361,7 +373,7 @@ export class AgentChat {
 			this.dailyLimit = catalog.value.daily_limit;
 			this.usedToday = catalog.value.used_today;
 			if (!this.current && !this.active.sending) {
-				this.active.modelId = this.#modelOrDefault(this.modelId);
+				this.active.selectModel(this.#modelOrDefault(this.modelId));
 			}
 			this.modelError = '';
 		} else {
@@ -377,7 +389,7 @@ export class AgentChat {
 		conversation.modelSaveError = '';
 		const id = conversation.summary?.id;
 		if (!id) {
-			conversation.modelId = modelId;
+			conversation.selectModel(modelId);
 			return true;
 		}
 		conversation.modelSaving = true;
@@ -411,7 +423,6 @@ export class AgentChat {
 				status: 'running', created_at: new Date().toISOString(),
 			});
 		}
-		const progress = new AbortController();
 		try {
 			let id = conversation.summary?.id;
 			if (!id) {
@@ -421,20 +432,18 @@ export class AgentChat {
 				this.#conversations.set(id, conversation);
 				if (this.active === conversation) rememberChat(id);
 			}
-			const response = api<ChatReply & { turn: AgentTurn }>(chatPath(id) + '/turns', 'POST', request);
-			void pollTurn(id, request.request_id, progress.signal, (turn) => {
+			const chatId = id;
+			const turn = await streamTurn(chatId, request, (record) => {
 				persisted = true;
-				conversation.updateTurn(turn);
+				if (record.chat) conversation.applySummary(record.chat, chatId);
+				if (record.turn) conversation.updateTurn(record.turn);
 			});
-			const { chat, turn } = await response;
-			conversation.applySummary(chat, id);
 			conversation.finishTurn(turn, request);
 		} catch (error) {
 			if (!persisted) conversation.discardTurn(request.request_id);
 			conversation.restoreDraft(draft, draftRevision);
 			conversation.sendError = errorText(error);
 		} finally {
-			progress.abort();
 			conversation.sending = false;
 		}
 		if (conversation.sendError) void conversation.load(true);

@@ -1,34 +1,37 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { Popover } from 'bits-ui';
 	import SvelteMarkdown, { buildUnsupportedHTML, excludeRenderersOnly } from '@humanspeak/svelte-markdown';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Cpu from '@lucide/svelte/icons/cpu';
 	import Film from '@lucide/svelte/icons/film';
 	import ListVideo from '@lucide/svelte/icons/list-video';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import ScanLine from '@lucide/svelte/icons/scan-line';
 	import Waves from '@lucide/svelte/icons/waves';
-	import { Button } from '#lib/components/ui/button/index.js';
-	import { agentHref, frameHref, getAgentChat, modelKey, providerName, type AgentCitation } from '#lib/agent-chat.svelte.js';
-	import { clock } from '#lib/domain.js';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
+	import { frameHref, getAgentChat, modelKey, providerName, type AgentCitation } from '#lib/agent-chat.svelte.js';
+	import { clock, readable } from '#lib/domain.js';
 	import AgentActivity from './AgentActivity.svelte';
 
-	let { compact = false, changeProject, onChatCreated }: {
-		compact?: boolean;
-		changeProject?: (id: string) => void;
-		onChatCreated?: () => void;
+	let { changeProject, onFollowEvidence }: {
+		changeProject: (id: string) => void;
+		onFollowEvidence: () => void;
 	} = $props();
 
 	const chat = getAgentChat();
 	const conversation = $derived(chat.active);
 	const project = $derived(chat.projects.find(({ id }) => id === chat.projectId));
 	const model = $derived(chat.models.find((entry) => modelKey(entry) === chat.modelId));
+	const efforts = $derived(model?.reasoning_efforts ?? []);
 	const remaining = $derived(Math.max(0, chat.dailyLimit - chat.usedToday));
 	const canSend = $derived(Boolean(chat.loaded && project && model && remaining && conversation.loaded
 		&& conversation.draft.trim() && !conversation.loading && !conversation.sending && !chat.opening && !chat.modelSaving));
 	const lastTurn = $derived(conversation.turns.at(-1));
 	const scrollKey = $derived([
-		chat.currentChatId, lastTurn?.id, lastTurn?.status, conversation.sending
+		chat.currentChatId, lastTurn?.id, lastTurn?.status, lastTurn?.answer.length, conversation.sending
 	].join(':'));
 	const markdownRenderers = {
 		...excludeRenderersOnly(['image']),
@@ -43,6 +46,8 @@
 	let history = $state<HTMLDivElement>();
 	let input = $state<HTMLTextAreaElement>();
 	let form = $state<HTMLFormElement>();
+	let shouldScroll = true;
+	let previousTurn = '';
 
 	$effect(() => {
 		const active = conversation;
@@ -53,16 +58,16 @@
 
 	$effect(() => {
 		const element = history;
+		const turn = lastTurn?.id ?? '';
+		if (previousTurn !== turn) shouldScroll = true;
+		previousTurn = turn;
 		void scrollKey;
-		if (element) element.scrollTop = element.scrollHeight;
+		if (element && shouldScroll) element.scrollTop = element.scrollHeight;
 	});
 
-	async function submit(event: SubmitEvent) {
+	function submit(event: SubmitEvent) {
 		event.preventDefault();
-		if (!canSend) return;
-		const wasNew = !chat.currentChatId;
-		await chat.send();
-		if (wasNew && chat.currentChatId) onChatCreated?.();
+		if (canSend) void chat.send();
 	}
 
 	function fillPrompt(prompt: string) {
@@ -73,6 +78,15 @@
 	function evidenceHref(url: string, citations: AgentCitation[]) {
 		const citation = citations.find(({ href }) => href === url);
 		return citation ? frameHref(citation, chat.projectId) ?? '' : '';
+	}
+
+	function followEvidence(event: MouseEvent) {
+		if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onFollowEvidence();
+	}
+
+	function trackScroll(event: Event & { currentTarget: HTMLDivElement }) {
+		const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+		shouldScroll = scrollHeight - scrollTop - clientHeight < 48;
 	}
 
 	function sendOnEnter(event: KeyboardEvent) {
@@ -89,37 +103,34 @@
 	}
 </script>
 
-<div class={compact ? 'flex min-h-0 flex-col gap-3' : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
+<div class="flex min-h-0 min-w-0 flex-1 flex-col">
 	<div
 		bind:this={history}
 		role="log"
 		aria-label="Agent conversation"
-		class={compact
-			? 'max-h-[min(19rem,44dvh)] min-h-24 overflow-y-auto overscroll-contain'
-			: 'min-h-0 flex-1 overflow-y-auto overscroll-contain'}
+		class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+		onscroll={trackScroll}
 	>
-		<div class={compact ? 'space-y-4' : 'mx-auto space-y-6 w-full max-w-3xl px-4 py-6 sm:px-7 sm:py-9'}>
+		<div class="mx-auto w-full max-w-2xl space-y-5 px-4 py-5">
 			{#each conversation.turns as turn (turn.id)}
 				<div class="space-y-3">
 					<p class="ml-auto w-fit max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary/10 px-4 py-2.5 text-sm wrap-break-word">
 						{turn.prompt}
 					</p>
-					<div class={compact ? 'min-w-0 text-sm' : 'flex min-w-0 items-start gap-3 text-sm sm:gap-4'}>
-						{#if !compact}
-							<span class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border bg-background text-sidebar-primary" aria-hidden="true">
-								<Film class="size-4" />
-							</span>
-						{/if}
+					<div class="flex min-w-0 items-start gap-2.5 text-sm">
+						<span class="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border bg-background text-sidebar-primary" aria-hidden="true">
+							<Film class="size-3.5" />
+						</span>
 						<div class="min-w-0 flex-1 space-y-1.5">
 							<p class="text-xs font-medium text-muted-foreground">{providerName[turn.provider]} · {turn.model}</p>
 							{#if turn.status === 'running'}
 								<p role="status" class="flex items-center gap-2 text-sm text-muted-foreground">
 									<LoaderCircle class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
-									Working on this question…
+									{turn.answer ? 'Responding…' : 'Working on this question…'}
 								</p>
 							{/if}
 							<AgentActivity activity={turn.activity} running={turn.status === 'running'} />
-							{#if turn.status === 'complete'}
+							{#if turn.status === 'complete' || (turn.status === 'running' && turn.answer)}
 								<div class="agent-markdown text-pretty leading-relaxed wrap-break-word">
 									<SvelteMarkdown
 										source={turn.answer}
@@ -128,7 +139,7 @@
 									>
 										{#snippet link({ href, children })}
 											{#if href}
-												<a class="font-medium text-primary underline underline-offset-2 dark:text-sidebar-primary" {href}>
+												<a class="font-medium text-primary underline underline-offset-2 dark:text-sidebar-primary" {href} onclick={followEvidence}>
 													{@render children?.()}
 												</a>
 											{:else}
@@ -143,7 +154,7 @@
 											{@const href = frameHref(citation, chat.projectId)}
 											{#if href}
 												<li>
-													<a class="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs text-primary hover:underline dark:text-sidebar-primary" {href}>
+													<a class="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs text-primary hover:underline dark:text-sidebar-primary" {href} onclick={followEvidence}>
 														<span>{citation.video_name} · {clock(citation.timestamp)} · Frame {citation.frame + 1}</span>
 														<ArrowUpRight class="size-3 shrink-0" aria-hidden="true" />
 													</a>
@@ -161,24 +172,18 @@
 			{:else}
 				{#if conversation.loading}
 					<p role="status" class="text-sm text-muted-foreground">Loading conversation…</p>
-				{:else if compact}
-					{#if chat.projectId}
-						<p class="text-sm text-muted-foreground">Ask about this project’s videos.</p>
-					{:else}
-						<Button href={agentHref()} variant="outline" size="sm">Open Agent to choose a project</Button>
-					{/if}
 				{:else}
-					<div class="mx-auto max-w-xl py-6 sm:py-14">
+					<div class="mx-auto max-w-xl py-5">
 						<span class="mb-4 grid size-11 place-items-center rounded-xl border bg-primary/10 text-sidebar-primary" aria-hidden="true">
 							<Film class="size-5" />
 						</span>
-						<h2 class="text-2xl font-semibold tracking-tight sm:text-3xl">Ask about your footage</h2>
+						<h3 class="text-xl font-semibold tracking-tight">Ask about your footage</h3>
 						<p class="mt-2 max-w-md text-sm text-muted-foreground">
 							Help find species, compare clips, or locate a moment you can inspect frame by frame.
 						</p>
-						<div class="mt-6 grid gap-2 sm:grid-cols-3">
+						<div class="mt-4 grid gap-2">
 							{#each starters as { icon: Icon, label, prompt } (label)}
-								<button type="button" class="flex items-center gap-2 rounded-xl border bg-card px-3 py-2.5 text-left text-sm font-medium hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring sm:flex-col sm:items-start" onclick={() => fillPrompt(prompt)}>
+								<button type="button" class="flex items-center gap-2 rounded-xl border bg-card px-3 py-2.5 text-left text-sm font-medium hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring" onclick={() => fillPrompt(prompt)}>
 									<Icon class="size-4 shrink-0 text-sidebar-primary" aria-hidden="true" />
 									{label}
 								</button>
@@ -196,56 +201,66 @@
 		</div>
 	</div>
 
-	<div class={compact ? 'min-w-0' : 'mx-auto w-full max-w-3xl shrink-0 px-4 pb-4 sm:px-7 sm:pb-6'}>
-		<form bind:this={form} onsubmit={submit} class="min-w-0 overflow-hidden rounded-xl border bg-card shadow-xs focus-within:ring-1 focus-within:ring-ring/40">
+	<div class="mx-auto w-full max-w-2xl shrink-0 px-3 pb-3">
+		<form bind:this={form} onsubmit={submit} class="min-w-0 rounded-xl border bg-card shadow-xs focus-within:ring-1 focus-within:ring-ring/40">
 			<label class="block">
 				<span class="sr-only">Your question</span>
 				<textarea
 					bind:this={input}
 					bind:value={conversation.draft}
-					rows={compact ? 2 : 3}
+					rows="3"
 					maxlength={4000}
 					placeholder="Ask about your videos"
 					onkeydown={sendOnEnter}
 					class="block w-full resize-none bg-transparent px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground"
 				></textarea>
 			</label>
-			<div class="flex items-end gap-2 px-2.5 pb-2.5">
-				{#if !compact}
-					<div class="grid min-w-0 flex-1 grid-cols-2 gap-2">
-						<label class="grid min-w-0 gap-1 text-xs text-muted-foreground">
-							Project
-							<select
-								class={selectClass}
-								value={project?.id ?? ''}
-								onchange={(event) => changeProject?.(event.currentTarget.value)}
-								disabled={conversation.sending || !chat.projects.length}
-							>
-								<option value="" disabled>{chat.loaded ? 'Select project' : 'Loading projects…'}</option>
-								{#each chat.projects as entry (entry.id)}
-									<option value={entry.id}>{entry.name}</option>
-								{/each}
-							</select>
-						</label>
-						<label class="grid min-w-0 gap-1 text-xs text-muted-foreground">
-							Model
-							<select
-								class={selectClass}
-								value={model ? chat.modelId : ''}
-								onchange={changeModel}
-								disabled={conversation.sending || chat.modelSaving || !chat.models.length}
-							>
-								{#if !chat.models.length || !model}
-									<option value="" disabled>{chat.loaded ? 'Select model' : 'Loading models…'}</option>
-								{/if}
-								{#each chat.models as entry (modelKey(entry))}
-									<option value={modelKey(entry)}>{providerName[entry.provider]} · {entry.model}</option>
-								{/each}
-							</select>
-						</label>
-					</div>
-				{/if}
-				<Button type="submit" size={compact ? 'icon-sm' : 'icon'} aria-label="Send" class="ml-auto rounded-lg" disabled={!canSend}>
+			<div class="flex items-center gap-2 px-2.5 pb-2.5">
+				<label class="min-w-0 flex-1">
+					<span class="sr-only">Project</span>
+					<select class={selectClass} value={project?.id ?? ''} onchange={(event) => changeProject(event.currentTarget.value)} disabled={conversation.sending || !chat.projects.length}>
+						<option value="" disabled>{chat.loaded ? 'Select project' : 'Loading projects…'}</option>
+						{#each chat.projects as entry (entry.id)}
+							<option value={entry.id}>{entry.name}</option>
+						{/each}
+					</select>
+				</label>
+				<Popover.Root>
+					<Popover.Trigger
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-w-0 max-w-[48%] px-2 text-xs' })}
+						aria-label="Model and thinking effort"
+						disabled={conversation.sending || !chat.models.length}
+					>
+						<Cpu class="shrink-0" aria-hidden="true" />
+						<span class="truncate" title={model?.model}>{model?.model ?? 'Select model'}</span>
+						<ChevronDown class="shrink-0 opacity-65" aria-hidden="true" />
+					</Popover.Trigger>
+					<Popover.Portal>
+						<Popover.Content side="top" align="end" sideOffset={8} class="z-40 grid w-64 max-w-[calc(100vw-1.5rem)] gap-3 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg" aria-label="Model settings">
+							<label class="grid gap-1 text-xs font-medium">
+								Model
+								<select class={selectClass} value={model ? chat.modelId : ''} onchange={changeModel} disabled={conversation.sending || chat.modelSaving}>
+									{#if !model}<option value="" disabled>Select model</option>{/if}
+									{#each chat.models as entry (modelKey(entry))}
+										<option value={modelKey(entry)}>{providerName[entry.provider]} · {entry.model}</option>
+									{/each}
+								</select>
+							</label>
+							{#if efforts.length}
+								<label class="grid gap-1 text-xs font-medium">
+									Thinking effort
+									<select class={selectClass} bind:value={conversation.reasoningEffort} disabled={conversation.sending || chat.modelSaving}>
+										<option value="">Default</option>
+										{#each efforts as effort (effort)}
+											<option value={effort}>{readable(effort)}</option>
+										{/each}
+									</select>
+								</label>
+							{/if}
+						</Popover.Content>
+					</Popover.Portal>
+				</Popover.Root>
+				<Button type="submit" size="icon-sm" aria-label="Send" class="shrink-0 rounded-lg" disabled={!canSend}>
 					<ArrowUp aria-hidden="true" />
 				</Button>
 			</div>
@@ -262,14 +277,12 @@
 			<p class="mt-2 text-xs text-muted-foreground">Create a project to start a conversation.</p>
 		{:else if chat.loaded && !chat.models.length}
 			<p class="mt-2 text-xs text-muted-foreground">Ask your admin to enable an agent model for your account.</p>
-		{:else if compact && chat.loaded && chat.projectId && !model}
-			<p class="mt-2 text-xs text-muted-foreground">
-				This model is unavailable. <a class="font-medium underline" href={agentHref(chat.projectId, chat.currentChatId)}>Open Agent to choose another model.</a>
-			</p>
+		{:else if chat.loaded && chat.projectId && !model}
+			<p class="mt-2 text-xs text-muted-foreground">Choose an available model to continue.</p>
 		{:else if model}
-			<div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+			<div class="mt-2 space-y-0.5 text-xs text-muted-foreground">
 				<p>{chat.dailyLimit === 0 ? 'Agent requests are disabled for your account.' : `${remaining} of ${chat.dailyLimit} requests left today.`}</p>
-				{#if !compact}<p>The selected provider may receive project details and frames needed to answer.</p>{/if}
+				<p>The provider may receive project details and frames needed to answer.</p>
 			</div>
 		{/if}
 	</div>

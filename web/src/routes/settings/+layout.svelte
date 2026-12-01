@@ -7,6 +7,7 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Sun from '@lucide/svelte/icons/sun';
+	import AgentToggle from '#lib/components/AgentToggle.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { api, ApiError, errorText } from '#lib/domain.js';
 	import { setSettingsUser, settingsHref, settingsSections, type SettingsUser } from '#lib/settings.js';
@@ -63,6 +64,7 @@
 						{user.username}
 					</span>
 				{/if}
+				<AgentToggle />
 				<Button variant="outline" size="icon-sm" aria-label="Toggle color theme" onclick={toggleMode}>
 					<Moon class="dark:hidden" aria-hidden="true" /><Sun class="hidden dark:inline" aria-hidden="true" />
 				</Button>
@@ -75,15 +77,15 @@
 		</div>
 	</header>
 
-	<div class={`mx-auto grid max-w-6xl gap-5 px-4 py-6 sm:px-7 sm:py-9 md:gap-8 ${admin ? 'md:grid-cols-[12.5rem_minmax(0,1fr)]' : ''}`}>
+	<div class={`mx-auto grid max-w-6xl gap-5 px-4 py-6 sm:px-7 sm:py-9 @3xl/workspace:gap-8 ${admin ? '@3xl/workspace:grid-cols-[12.5rem_minmax(0,1fr)]' : ''}`}>
 		{#if admin}
-			<nav aria-label="Settings navigation" class="flex flex-wrap gap-1 self-start rounded-xl border border-sidebar-border bg-sidebar p-1.5 text-sidebar-foreground md:sticky md:top-5 md:flex-col md:p-2">
+			<nav aria-label="Settings navigation" class="flex flex-wrap gap-1 self-start rounded-xl border border-sidebar-border bg-sidebar p-1.5 text-sidebar-foreground @3xl/workspace:sticky @3xl/workspace:top-5 @3xl/workspace:flex-col @3xl/workspace:p-2">
 				{#each settingsSections as { route, label, icon: Icon } (route)}
 					<Button
 						href={settingsHref(route)}
 						variant="ghost"
 						aria-current={page.route.id === route ? 'page' : undefined}
-						class="h-9 flex-1 justify-center gap-1.5 px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-primary md:flex-none md:justify-start md:gap-2.5 md:px-3"
+						class="h-9 flex-1 justify-center gap-1.5 px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-primary @3xl/workspace:flex-none @3xl/workspace:justify-start @3xl/workspace:gap-2.5 @3xl/workspace:px-3"
 					>
 						<Icon aria-hidden="true" />
 						{label}
