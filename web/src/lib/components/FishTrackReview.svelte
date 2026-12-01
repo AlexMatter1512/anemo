@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import Expand from '@lucide/svelte/icons/expand';
 	import GalleryHorizontalEnd from '@lucide/svelte/icons/gallery-horizontal-end';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
 	import { modelKey, providerName, type AgentModel } from '#lib/agent-chat.svelte.js';
+	import { getAgentSidebar } from '#lib/agent-sidebar.svelte.js';
 	import { api, clock, readable, type Label, type WorkerRole } from '#lib/domain.js';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -40,6 +41,9 @@
 		jumpToFrame?: (frame: number) => void;
 	} = $props();
 
+	const agentSidebar = getAgentSidebar();
+	const bioClipModel = 'bioclip-2';
+
 	let selectedId = $state('');
 	let drafts = $state<Drafts>({ crops: {}, speciesCrops: {}, decisions: {} });
 	let draftsLoaded = $state(false);
@@ -48,7 +52,9 @@
 	let speciesCandidates = $state<string | null>(null);
 	let identificationIds = $state<string[]>([]);
 	let identificationTrackId = $state('');
-	let identificationModel = $state('bioclip-2');
+	let identificationBatch = $state(false);
+	let identificationModel = $state(bioClipModel);
+	let startingIdentificationChat = $state(false);
 	let providerModels = $state.raw<AgentModel[]>([]);
 	let providerModelsError = $state('');
 	let providerModelsLoading = $state(false);
@@ -88,14 +94,14 @@
 	let identificationTracks = $derived(build.tracks.filter((item) => identificationIds.includes(item.id)));
 	let identificationTrack = $derived(identificationTracks.find((item) => item.id === identificationTrackId) ?? identificationTracks[0]);
 	let chosenIdentificationCrops = $derived(identificationTrack ? selectedCrops(identificationTrack) : []);
-	let providerModel = $derived(providerModels.find((model) => modelKey(model) === identificationModel));
-	let identificationChoice = $derived(providerModel
-		? { provider: providerModel.provider, model_id: providerModel.model }
-		: { model_id: 'bioclip-2' });
+	let providerModel = $derived(identificationBatch ? undefined : providerModels.find((model) => modelKey(model) === identificationModel));
 	let readyIdentification = $derived(identificationTracks.filter((item) => speciesStage
-		? selectedCrops(item).length > 0 && (hasCropChanges(item) || !sameIdentificationModel(item))
+		? selectedCrops(item).length > 0 && (hasCropChanges(item) || !identifiedWithBioClip(item))
 		: canIdentify(item)));
-	let overProviderLimit = $derived(Boolean(providerModel && readyIdentification.length > providerRequestsRemaining));
+	let overProviderLimit = $derived(Boolean(providerModel && providerRequestsRemaining < 1));
+	let canAskAgent = $derived(Boolean(identificationTrack && chosenIdentificationCrops.length >= 1 &&
+		chosenIdentificationCrops.length <= 3 && !providerModelsLoading && !overProviderLimit &&
+		(speciesStage || canChooseIdentification(identificationTrack))));
 	let loadedFrames = $derived(track?.frames ?? (frameResponse?.track === track?.id && frameResponse?.revision === build.revision
 		? frameResponse.frames : undefined));
 	let actualFrames = $derived(loadedFrames ?? []);
@@ -241,22 +247,21 @@
 		return item.decision === 'pending' && item.candidates.length > 0 && !identifying(item);
 	}
 
-	function sameIdentificationModel(item: ReviewTrack) {
-		return (item.identification_provider ?? null) === (identificationChoice.provider ?? null)
-			&& (item.identification_model_id ?? 'bioclip-2') === identificationChoice.model_id;
+	function identifiedWithBioClip(item: ReviewTrack) {
+		return !item.identification_provider && (item.identification_model_id ?? bioClipModel) === bioClipModel;
 	}
 
 	function canIdentify(item: ReviewTrack) {
 		return canChooseIdentification(item) && selectedCrops(item).length > 0 &&
 			(item.identification_status !== 'completed' || !matchesScoredCrops(item) ||
-			!sameIdentificationModel(item) ||
+			!identifiedWithBioClip(item) ||
 			!sameChoices(item.identification_candidates ?? [], requestedCandidates));
 	}
 
 	async function identify(items: ReviewTrack[]) {
 		const selections = Object.fromEntries(items.filter(canIdentify).map((item) => [item.id, selectedCrops(item)]));
 		const ids = Object.keys(selections);
-		if (ids.length && await save('/identify', { selections, ...identificationChoice,
+		if (ids.length && await save('/identify', { selections, model_id: bioClipModel,
 			species_candidates: requestedCandidates.length ? requestedCandidates : null })) {
 			for (const id of ids) delete drafts.crops[id];
 			return true;
@@ -278,8 +283,8 @@
 
 	async function rescore(item: ReviewTrack) {
 		const selected = selectedCrops(item);
-		if (!selected.length || (!hasCropChanges(item) && sameIdentificationModel(item))) return false;
-		if (await save('/crops', { selections: { [item.id]: selected }, ...identificationChoice })) {
+		if (!selected.length || (!hasCropChanges(item) && identifiedWithBioClip(item))) return false;
+		if (await save('/crops', { selections: { [item.id]: selected }, model_id: bioClipModel })) {
 			delete drafts.speciesCrops[item.id];
 			delete drafts.decisions[item.id];
 			return true;
@@ -300,25 +305,51 @@
 			providerModels = [];
 			providerModelsError = 'Could not load enabled provider models.';
 		} finally {
-			if (identificationModel !== 'bioclip-2' && !providerModels.some((model) => modelKey(model) === identificationModel)) {
-				identificationModel = 'bioclip-2';
+			if (identificationModel !== bioClipModel && !providerModels.some((model) => modelKey(model) === identificationModel)) {
+				identificationModel = bioClipModel;
 			}
 			providerModelsLoading = false;
 		}
 	}
 
-	function openIdentification(items: ReviewTrack[]) {
+	function openIdentification(items: ReviewTrack[], batch = false) {
+		if (startingIdentificationChat) return;
 		identificationIds = items.map((item) => item.id);
 		identificationTrackId = identificationIds[0] ?? '';
+		identificationBatch = batch;
+		if (batch) identificationModel = bioClipModel;
 		identificationCropLimit = 16;
 		identificationError = '';
-		void loadProviderModels();
+		if (!batch) void loadProviderModels();
+	}
+
+	async function askAgent(item: ReviewTrack, model: AgentModel) {
+		const payload = { build_id: build.id, revision: build.revision, track_id: item.id,
+			crop_ids: [...selectedCrops(item)] };
+		const ids = identificationIds;
+		startingIdentificationChat = true;
+		identificationIds = [];
+		try {
+			await tick();
+			if (await agentSidebar.identifySpecies(payload, model)) return;
+			identificationError = 'Could not open the Agent chat. Your crop choices are still available.';
+		} catch (reason) {
+			identificationError = fishError(reason);
+		} finally {
+			startingIdentificationChat = false;
+		}
+		identificationIds = ids;
 	}
 
 	async function submitIdentification(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy || !readyIdentification.length || overProviderLimit) return;
+		if (busy || startingIdentificationChat) return;
 		identificationError = '';
+		if (providerModel) {
+			if (canAskAgent && identificationTrack) await askAgent(identificationTrack, providerModel);
+			return;
+		}
+		if (!readyIdentification.length) return;
 		const submitted = speciesStage ? await rescore(readyIdentification[0]) : await identify(readyIdentification);
 		if (submitted) identificationIds = [];
 		else identificationError = 'Could not start identification. Your crop choices are still available.';
@@ -530,7 +561,7 @@
 						</div>
 					{/if}
 					{#if item.candidates.length}
-						<div><Button size="sm" variant="outline" aria-haspopup="dialog" onclick={() => openIdentification([item])}>Change crops or model</Button></div>
+						<div><Button size="sm" variant="outline" disabled={startingIdentificationChat} aria-haspopup="dialog" onclick={() => openIdentification([item])}>Change crops or model</Button></div>
 					{/if}
 					{#if item.proposals.length}
 						<div class="flex flex-wrap gap-2">
@@ -701,10 +732,10 @@
 					{#if cropStage}
 						{#if track.decision === 'pending'}
 							<div class="flex flex-wrap gap-2">
-								<Button variant="outline" disabled={busy || !canChooseIdentification(track)} aria-haspopup="dialog"
+								<Button variant="outline" disabled={busy || startingIdentificationChat || !canChooseIdentification(track)} aria-haspopup="dialog"
 									onclick={() => track && openIdentification([track])}>Identify species automatically</Button>
-								<Button variant="outline" disabled={busy || !identifiable.length} aria-haspopup="dialog"
-									onclick={() => openIdentification(identifiable)}>Identify pending tracks automatically</Button>
+								<Button variant="outline" disabled={busy || startingIdentificationChat || !identifiable.length} aria-haspopup="dialog"
+									onclick={() => openIdentification(identifiable, true)}>Identify pending tracks automatically</Button>
 							</div>
 						{/if}
 						{#if track.identification_status || track.identification_message}
@@ -786,10 +817,12 @@
 				<label class="grid gap-1 text-sm font-medium">
 					Identification model
 					<select class="fish-field" bind:value={identificationModel} disabled={busy}>
-						<option value="bioclip-2">BioCLIP 2</option>
-						{#each providerModels as model (modelKey(model))}
-							<option value={modelKey(model)}>{providerName[model.provider]} · {model.model}</option>
-						{/each}
+						<option value={bioClipModel}>BioCLIP 2</option>
+						{#if !identificationBatch}
+							{#each providerModels as model (modelKey(model))}
+								<option value={modelKey(model)}>{providerName[model.provider]} · {model.model}</option>
+							{/each}
+						{/if}
 					</select>
 				</label>
 				{#if identificationTracks.length > 1}
@@ -806,19 +839,19 @@
 					</label>
 				{/if}
 			</div>
-			{#if providerModelsLoading}
+			{#if !identificationBatch && providerModelsLoading}
 				<p class="fish-quiet" role="status">Loading enabled provider models…</p>
-			{:else if providerModelsError}
+			{:else if !identificationBatch && providerModelsError}
 				<div class="flex items-center gap-2">
 					<p class="fish-quiet" role="alert">{providerModelsError}</p>
 					<Button size="sm" variant="ghost" onclick={loadProviderModels}>Retry</Button>
 				</div>
 			{/if}
 			{#if providerModel}
-				<p class="fish-quiet">Selected crops will be sent to {providerName[providerModel.provider]}. Each track uses one agent request.</p>
+				<p class="fish-quiet">This sends the selected crops to {providerName[providerModel.provider]} in a new Agent chat and uses one request.</p>
 			{/if}
 			{#if overProviderLimit}
-				<p role="status" class="fish-quiet">You have {providerRequestsRemaining} {providerRequestsRemaining === 1 ? 'request' : 'requests'} left today. Choose fewer tracks or use BioCLIP 2.</p>
+				<p role="status" class="fish-quiet">You have no Agent requests left today. You can still use BioCLIP 2.</p>
 			{/if}
 			<div class="grid min-w-0 gap-2">
 				<div class="flex flex-wrap items-center justify-between gap-2">
@@ -843,7 +876,7 @@
 					{/if}
 				</div>
 			</div>
-			{#if !speciesStage}
+			{#if !speciesStage && !providerModel}
 				<details class="rounded-md border p-3">
 					<summary class="cursor-pointer text-sm font-medium">Limit candidate species</summary>
 					<label class="mt-2 grid gap-1 text-sm">
@@ -855,8 +888,8 @@
 			{/if}
 			{#if identificationError}<p class="text-sm text-destructive" role="alert">{identificationError}</p>{/if}
 			<div>
-				<Button type="submit" disabled={busy || !readyIdentification.length || overProviderLimit}>
-					{speciesStage ? 'Re-identify this track' : identificationTracks.length > 1 ? `Identify ${readyIdentification.length} tracks` : 'Run identification'}
+				<Button type="submit" disabled={busy || (providerModel ? !canAskAgent : !readyIdentification.length)}>
+					{providerModel ? 'Identify in Agent chat' : speciesStage ? 'Re-identify this track' : identificationTracks.length > 1 ? `Identify ${readyIdentification.length} tracks` : 'Run identification'}
 				</Button>
 			</div>
 		</form>

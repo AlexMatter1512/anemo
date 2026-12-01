@@ -1,5 +1,5 @@
 import { createContext } from 'svelte';
-import type { AgentChat } from './agent-chat.svelte.js';
+import type { AgentChat, AgentModel, AgentSpeciesCrops } from './agent-chat.svelte.js';
 
 export const dockBreakpoint = 1024;
 export const minAgentWidth = 340;
@@ -36,6 +36,11 @@ export class AgentSidebarState {
 		}
 		this.#requestedChat = chatId;
 		void this.#chat.enterProject(projectId, chatId);
+	}
+
+	identifySpecies(crops: AgentSpeciesCrops, model: AgentModel) {
+		this.open = Boolean(this.#chat.projectId);
+		return this.#chat.identifySpecies(crops, model);
 	}
 
 	close(restoreFocus = true) {

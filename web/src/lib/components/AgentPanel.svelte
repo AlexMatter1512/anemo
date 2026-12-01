@@ -36,6 +36,7 @@
 		...excludeRenderersOnly(['image']),
 		html: buildUnsupportedHTML()
 	};
+	const attachmentPreview = /^\/api\/agent\/chats\/([0-9a-f]{32})\/turns\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\/attachments\/[0-2]\.jpg$/;
 	const starters = [
 		{ icon: ScanLine, label: 'Find an octopus', prompt: 'When did an octopus show up?' },
 		{ icon: ListVideo, label: 'Prioritize clips', prompt: 'Which clips are worth checking?' },
@@ -79,6 +80,11 @@
 		return citation ? frameHref(citation, chat.projectId) ?? '' : '';
 	}
 
+	function canPreviewAttachment(href: string, turnId: string) {
+		const match = attachmentPreview.exec(href);
+		return match?.[1] === chat.currentChatId && match?.[2] === turnId;
+	}
+
 	function followEvidence(event: MouseEvent) {
 		if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onFollowEvidence();
 	}
@@ -112,10 +118,31 @@
 	>
 		<div class="mx-auto w-full max-w-2xl space-y-5 px-4 py-5">
 			{#each conversation.turns as turn (turn.id)}
+				{@const attachments = turn.attachments?.filter(({ href }) => canPreviewAttachment(href, turn.id))}
 				<div class="space-y-3">
-					<p class="ml-auto w-fit max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary/10 px-4 py-2.5 text-sm wrap-break-word">
-						{turn.prompt}
-					</p>
+					<div class="ml-auto w-fit max-w-[88%] space-y-2 rounded-2xl rounded-br-md bg-primary/10 px-4 py-2.5 text-sm">
+						<p class="whitespace-pre-wrap wrap-break-word">{turn.prompt}</p>
+						{#if attachments?.length}
+							<ul class="flex flex-wrap gap-2" aria-label="Attached crops">
+								{#each attachments as { href, label } (href)}
+									<li class="w-20 min-w-0">
+										<figure>
+											<img
+												src={href}
+												alt={label}
+												width="80"
+												height="80"
+												loading="lazy"
+												decoding="async"
+												class="size-20 rounded-lg border bg-background object-contain"
+											/>
+											<figcaption aria-hidden="true" class="mt-1 line-clamp-2 text-xs leading-tight text-muted-foreground wrap-break-word" title={label}>{label}</figcaption>
+										</figure>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
 					<div class="flex min-w-0 items-start gap-2.5 text-sm">
 						<span class="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border bg-background text-sidebar-primary" aria-hidden="true">
 							<Film class="size-3.5" />

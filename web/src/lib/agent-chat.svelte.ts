@@ -42,6 +42,14 @@ export type AgentTurn = AgentModel & {
 	status: 'running' | 'complete' | 'failed';
 	created_at: string;
 	activity?: AgentActivity;
+	attachments?: { href: string; label: string }[];
+};
+
+export type AgentSpeciesCrops = {
+	build_id: string;
+	revision: number;
+	track_id: string;
+	crop_ids: string[];
 };
 
 export type AgentChatSummary = AgentModel & {
@@ -61,7 +69,13 @@ type ModelCatalog = {
 	used_today: number;
 };
 
-type AgentRequest = { prompt: string; request_id: string; tools: AgentTool[]; reasoning_effort: string };
+type AgentRequest = {
+	prompt: string;
+	request_id: string;
+	tools: AgentTool[];
+	reasoning_effort: string;
+	species_crops?: AgentSpeciesCrops;
+};
 type ChatDetail = { chat: AgentChatSummary; turns: AgentTurn[] };
 type ChatReply = { chat: AgentChatSummary };
 type StreamRecord = { turn?: AgentTurn; chat?: AgentChatSummary; replay?: boolean; error?: string };
@@ -114,6 +128,7 @@ class Conversation {
 	sendError = $state('');
 	modelSaving = $state(false);
 	modelSaveError = $state('');
+	speciesCrops?: AgentSpeciesCrops;
 	#pending?: { key: string; request: AgentRequest };
 	#onSummary: (summary: AgentChatSummary) => void;
 
@@ -175,7 +190,12 @@ class Conversation {
 	}
 
 	pendingRequest(prompt: string): AgentRequest {
-		const options = { prompt, tools: [...this.enabledTools].sort(), reasoning_effort: this.reasoningEffort };
+		const options = {
+			prompt,
+			tools: this.speciesCrops ? [] : [...this.enabledTools].sort(),
+			reasoning_effort: this.reasoningEffort,
+			species_crops: this.speciesCrops
+		};
 		const key = JSON.stringify([this.modelId, options]);
 		if (this.#pending?.key !== key) {
 			this.#pending = { key, request: { ...options, request_id: crypto.randomUUID() } };
@@ -199,6 +219,7 @@ class Conversation {
 	finishTurn(turn: AgentTurn, request: AgentRequest) {
 		if (turn.id !== request.request_id) throw new Error('The agent returned a different request.');
 		this.updateTurn(turn);
+		this.speciesCrops = undefined;
 		this.#pending = undefined;
 	}
 }
@@ -448,14 +469,35 @@ export class AgentChat {
 		}
 	}
 
-	async send() {
+	async identifySpecies(crops: AgentSpeciesCrops, model: AgentModel): Promise<boolean> {
+		const projectId = this.projectId;
+		if (!projectId) throw new Error('Open the source project to identify these crops.');
+		const selected = modelKey(model);
+		if (!this.models.some((candidate) => modelKey(candidate) === selected)) await this.refreshCatalog();
+		if (projectId !== this.projectId) throw new Error('The active project changed. Select these crops again.');
+		if (!this.models.some((candidate) => modelKey(candidate) === selected)) {
+			throw new Error(this.modelError || 'That model is unavailable for your account.');
+		}
+		if (this.active.sending) throw new Error('Wait for the current Agent request to finish.');
+
+		this.startNew();
+		const conversation = this.active;
+		conversation.selectModel(selected);
+		conversation.speciesCrops = crops;
+		conversation.draft = 'identify the specie from the pictures';
+		const accepted = await this.send();
+		if (!accepted) throw new Error(conversation.sendError || 'Could not send the selected crops.');
+		return true;
+	}
+
+	async send(): Promise<boolean> {
 		const conversation = this.active;
 		const draft = conversation.draft;
 		const prompt = draft.trim();
 		const model = this.models.find((entry) => modelKey(entry) === conversation.modelId);
 		if (!prompt || !model || conversation.readOnly || conversation.projectId !== this.projectId || !this.projectId
 			|| conversation.sending || conversation.loading
-			|| conversation.modelSaving || this.opening) return;
+			|| conversation.modelSaving || this.opening) return false;
 		conversation.sending = true;
 		conversation.sendError = '';
 		const request = conversation.pendingRequest(prompt);
@@ -492,6 +534,7 @@ export class AgentChat {
 		}
 		if (conversation.sendError) void conversation.load(true);
 		void this.refreshCatalog();
+		return persisted;
 	}
 }
 
