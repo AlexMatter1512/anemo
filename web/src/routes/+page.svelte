@@ -27,11 +27,14 @@
 	const route = $derived.by((): Route => {
 		const query = mounted ? page.url.searchParams : null;
 		const view = query?.get('view') as View | null | undefined;
+		const frame = query?.get('frame');
+		const frameIndex = frame && /^\d+$/.test(frame) ? Number(frame) : NaN;
 		return {
 			project: query?.get('project') ?? '',
 			view: view && views.includes(view) ? view : 'videos',
 			video: query?.get('video') ?? '',
-			build: query?.get('build') ?? ''
+			build: query?.get('build') ?? '',
+			frame: Number.isSafeInteger(frameIndex) ? frameIndex : undefined
 		};
 	});
 	const selectedProject = $derived(projects?.find((project) => project.id === route.project));

@@ -264,7 +264,9 @@
 				<p role="status" class="text-sm text-muted-foreground">Loading workspace…</p>
 			{:else if route.view === 'video'}
 				{#if currentVideo}
-					{#key currentVideo.id}<VideoDesk {detail} video={currentVideo} {refresh} {href} />{/key}
+					{#key currentVideo.id}
+						<VideoDesk {detail} video={currentVideo} citedFrame={route.frame} {refresh} {href} />
+					{/key}
 				{:else}
 					<h1 class="mb-4 text-3xl font-semibold">Video unavailable</h1>
 					<Button href={href({ view: 'videos' })} variant="outline">Video library</Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		ApiError, api, classColor, clock, date, errorText, readable,
 		type Detail, type Manifest, type Result, type Route, type Run, type Video
@@ -11,9 +12,10 @@
 	import DetectionTimeline from './DetectionTimeline.svelte';
 	import { resourceStatusClass } from './resource-ui.js';
 
-	let { detail, video, refresh, href }: {
+	let { detail, video, citedFrame, refresh, href }: {
 		detail: Detail;
 		video: Video;
+		citedFrame?: number;
 		refresh: () => Promise<void>;
 		href: (target: Partial<Route>) => string;
 	} = $props();
@@ -61,6 +63,13 @@
 		video.duration === null ? null : clock(video.duration),
 		video.frame_count === null ? null : `${video.frame_count.toLocaleString()} frames`
 	].filter(Boolean).join(' · '));
+
+	$effect(() => {
+		const target = citedFrame;
+		if (!player || target === undefined) return;
+		const position = manifest?.frames.findIndex(({ index }) => index === target) ?? target;
+		if (position >= 0) untrack(() => player?.seek(position));
+	});
 
 	$effect(() => {
 		const path = videoPath;

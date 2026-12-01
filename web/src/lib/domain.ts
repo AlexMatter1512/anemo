@@ -196,4 +196,5 @@ export type Route = {
   view: View;
   video: string;
   build: string;
+  frame?: number;
 };
