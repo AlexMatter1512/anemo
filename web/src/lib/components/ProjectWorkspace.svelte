@@ -10,6 +10,8 @@
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 	import Menu from '@lucide/svelte/icons/menu';
+	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import Workflow from '@lucide/svelte/icons/workflow';
 	import FishWorkspace from '#lib/components/FishWorkspace.svelte';
 	import Resources from '#lib/components/Resources.svelte';
@@ -38,6 +40,8 @@
 		overview: 'Project overview', videos: 'Video library', video: 'Video workspace',
 		datasets: 'Datasets', models: 'Model registry', jobs: 'Job queue'
 	};
+	const sidebarPreference = 'anemo:workspace:sidebar-collapsed';
+	const navButton = 'relative h-10 w-full gap-2.5 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-primary';
 
 	let detail = $state.raw<Detail | null>(null);
 	let loading = $state(true);
@@ -45,6 +49,7 @@
 	let hasProjectDetails = $state(false);
 	let connected = $state(true);
 	let mobileNavigation = $state(false);
+	let sidebarCollapsed = $state(false);
 	let disposed = false;
 	let polling: ReturnType<typeof setTimeout> | undefined;
 	let inFlight: Promise<void> | undefined;
@@ -54,6 +59,16 @@
 	const activeSection = $derived(route.view === 'video' ? 'videos' : route.view);
 	const currentVideo = $derived(detail?.videos.find(({ id }) => id === route.video));
 	const activeJobs = $derived(detail?.jobs.some((job) => isActive(job) || job.status === 'processing') ?? false);
+	const sidebarAction = $derived(sidebarCollapsed ? 'Expand workspace sidebar' : 'Collapse workspace sidebar');
+
+	function toggleSidebar() {
+		sidebarCollapsed = !sidebarCollapsed;
+		try {
+			localStorage.setItem(sidebarPreference, String(sidebarCollapsed));
+		} catch {
+			// The current workspace still supports the preference when storage is disabled.
+		}
+	}
 
 	function importJobs(videos: Video[]): Job[] {
 		return videos.flatMap((video) => {
@@ -123,6 +138,11 @@
 	}
 
 	onMount(() => {
+		try {
+			sidebarCollapsed = localStorage.getItem(sidebarPreference) === 'true';
+		} catch {
+			// Use the default when storage is disabled.
+		}
 		void refresh();
 		return () => {
 			disposed = true;
@@ -147,58 +167,92 @@
 	}
 </script>
 
-{#snippet navigation()}
+{#snippet navigation(compact = false)}
 	<Select.Root type="single" value={project.id} onValueChange={switchProject}>
-		<Select.Trigger aria-label="Select project" class="mt-5 h-11 w-full border-sidebar-border bg-sidebar-accent/30 text-sidebar-foreground dark:border-sidebar-border dark:bg-sidebar-accent/30">
-			<FolderOpen class="text-sidebar-primary" />
-			<span class="min-w-0 flex-1 truncate text-left">{project.name}</span>
+		<Select.Trigger
+			aria-label={compact ? `Select project (${project.name})` : 'Select project'}
+			title={compact ? project.name : undefined}
+			class={['mt-5 h-10 w-full border-sidebar-border bg-sidebar-accent/30 text-sidebar-foreground dark:border-sidebar-border dark:bg-sidebar-accent/30', compact && 'justify-center px-0 [&>svg:last-child]:hidden']}
+		>
+			<FolderOpen class="text-sidebar-primary" aria-hidden="true" />
+			{#if !compact}<span class="min-w-0 flex-1 truncate text-left">{project.name}</span>{/if}
 		</Select.Trigger>
 		<Select.Content>
 			{#each projects as item (item.id)}<Select.Item value={item.id} label={item.name}>{item.name}</Select.Item>{/each}
 		</Select.Content>
 	</Select.Root>
 
-	<nav aria-label="Workspace navigation" class="mt-7 flex flex-col gap-1">
+	<nav aria-label="Workspace navigation" class="mt-5 flex flex-col gap-1">
 		{#each sections as { view, label, icon: Icon } (view)}
 			<Button
 				href={href({ view })}
 				variant="ghost"
 				aria-current={activeSection === view ? 'page' : undefined}
-				class="h-10 w-full justify-start gap-2.5 px-3 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-primary"
+				aria-label={compact ? (view === 'jobs' && activeJobs ? `${label}, active jobs` : label) : undefined}
+				title={compact ? label : undefined}
+				class={`${navButton} ${compact ? 'px-0' : 'justify-start px-3'}`}
 				onclick={() => (mobileNavigation = false)}
 			>
 				<Icon aria-hidden="true" />
-				{label}
-				{#if view === 'jobs' && activeJobs}<i class="ml-auto size-1.5 rounded-full bg-sidebar-primary" aria-label="Active jobs"></i>{/if}
+				{#if !compact}{label}{/if}
+				{#if view === 'jobs' && activeJobs}
+					<span class={['size-1.5 rounded-full bg-sidebar-primary', compact ? 'absolute top-2 right-2' : 'ml-auto']} aria-hidden="true"></span>
+					{#if !compact}<span class="sr-only">Active jobs</span>{/if}
+				{/if}
 			</Button>
 		{/each}
 	</nav>
 {/snippet}
 
-<div class="min-h-dvh bg-muted/30 @3xl/workspace:grid @3xl/workspace:grid-cols-[14rem_minmax(0,1fr)]">
-	<aside class="sticky top-0 hidden h-dvh flex-col border-r border-sidebar-border bg-sidebar px-4 py-6 text-sidebar-foreground @3xl/workspace:flex">
-		<a href={resolve('/')} class="flex items-center gap-2.5 rounded-md px-2 font-semibold tracking-tight">
-			<span class="grid size-7 place-items-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground"><Film class="size-4" /></span>
-			Anemo Studio
-		</a>
-		{@render navigation()}
-		<a href={resolve('/')} class="mt-auto flex items-center gap-2 px-3 pt-6 text-sm text-sidebar-foreground/85 hover:text-sidebar-primary">
-			<ArrowLeft class="size-3.5" /> All projects
-		</a>
+<div class={['min-h-dvh bg-muted/30', sidebarCollapsed
+	? '@min-[40rem]/workspace:grid @min-[40rem]/workspace:grid-cols-[4rem_minmax(0,1fr)]'
+	: '@3xl/workspace:grid @3xl/workspace:grid-cols-[14rem_minmax(0,1fr)]']}>
+	<aside
+		id="workspace-sidebar"
+		aria-label="Project sidebar"
+		class={['sticky top-0 hidden h-dvh flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground', sidebarCollapsed ? '@min-[40rem]/workspace:flex' : '@3xl/workspace:flex']}
+	>
+		<div class={['flex h-16 shrink-0 items-center border-b border-sidebar-border', sidebarCollapsed ? 'justify-center' : 'px-4']}>
+			<a href={resolve('/')} aria-label="Anemo Studio" title={sidebarCollapsed ? 'Anemo Studio' : undefined} class="flex items-center gap-2.5 rounded-md font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring">
+				<span class="grid size-8 shrink-0 place-items-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground"><Film class="size-4" aria-hidden="true" /></span>
+				{#if !sidebarCollapsed}Anemo Studio{/if}
+			</a>
+		</div>
+		<div class={['flex min-h-0 flex-1 flex-col overflow-y-auto pb-5', sidebarCollapsed ? 'px-2.5' : 'px-4']}>
+			{@render navigation(sidebarCollapsed)}
+			<div class="mt-auto pt-5">
+				<Button href={resolve('/')} variant="ghost" aria-label="All projects" title={sidebarCollapsed ? 'All projects' : undefined} class={`${navButton} ${sidebarCollapsed ? 'px-0' : 'justify-start px-3'}`}>
+					<ArrowLeft aria-hidden="true" />
+					{#if !sidebarCollapsed}All projects{/if}
+				</Button>
+			</div>
+		</div>
 	</aside>
 
 	<main class="min-w-0">
-		<header class="border-b bg-background">
-			<div class="mx-auto flex min-h-15 max-w-7xl items-center justify-between gap-3 px-4 sm:px-7">
+		<header class="flex h-16 items-center border-b bg-background">
+			<div class="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-7">
 				<div class="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
 					<Dialog.Root bind:open={mobileNavigation}>
-						<Dialog.Trigger class="grid size-8 shrink-0 place-items-center rounded-md border @3xl/workspace:hidden" aria-label="Open navigation"><Menu class="size-4" /></Dialog.Trigger>
+						<Dialog.Trigger class={['grid size-8 shrink-0 place-items-center rounded-md border', sidebarCollapsed ? '@min-[40rem]/workspace:hidden' : '@3xl/workspace:hidden']} aria-label="Open navigation"><Menu class="size-4" /></Dialog.Trigger>
 						<Dialog.Content class="border-sidebar-border bg-sidebar text-sidebar-foreground">
 							<Dialog.Title>Workspace navigation</Dialog.Title>
 							{@render navigation()}
 							<Button href={resolve('/')} size="sm" variant="ghost" onclick={() => (mobileNavigation = false)}>All projects</Button>
 						</Dialog.Content>
 					</Dialog.Root>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						class={['hidden', sidebarCollapsed ? '@min-[40rem]/workspace:inline-flex' : '@3xl/workspace:inline-flex']}
+						aria-label={sidebarAction}
+						title={sidebarAction}
+						aria-expanded={!sidebarCollapsed}
+						aria-controls="workspace-sidebar"
+						onclick={toggleSidebar}
+					>
+						{#if sidebarCollapsed}<PanelLeftOpen aria-hidden="true" />{:else}<PanelLeftClose aria-hidden="true" />{/if}
+					</Button>
 					<span class="hidden sm:inline">Workspace</span>
 					<ChevronRight class="hidden size-3 sm:block" />
 					<span class="truncate font-medium text-foreground">{pageTitle}</span>

@@ -115,7 +115,7 @@
 		></div>
 	{/if}
 
-	<header class="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b px-3">
+	<header class="flex h-16 shrink-0 items-center justify-between gap-2 border-b px-3">
 		<div class="flex min-w-0 items-center gap-2">
 			<span class="grid size-8 shrink-0 place-items-center rounded-lg border bg-primary/10 text-sidebar-primary" aria-hidden="true">
 				<Bot class="size-4" />
