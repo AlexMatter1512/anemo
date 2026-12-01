@@ -118,10 +118,13 @@
 				<span class="grid size-8 place-items-center rounded-md bg-primary text-primary-foreground"><Film class="size-4" aria-hidden="true" /></span>
 				Anemo Studio
 			</a>
-			<Button variant="outline" size="sm" onclick={toggleMode}>
-				<span class="dark:hidden">Dark mode</span>
-				<span class="hidden dark:inline">Light mode</span>
-			</Button>
+			<div class="flex items-center gap-2">
+				<Button href="/auth/account" rel="external" variant="outline" size="sm">Account</Button>
+				<Button variant="outline" size="sm" onclick={toggleMode}>
+					<span class="dark:hidden">Dark mode</span>
+					<span class="hidden dark:inline">Light mode</span>
+				</Button>
+			</div>
 		</div>
 	</header>
 
