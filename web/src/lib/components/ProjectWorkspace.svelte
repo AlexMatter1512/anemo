@@ -206,6 +206,7 @@
 				</div>
 				<div class="flex shrink-0 items-center gap-2">
 					<Button href={`${resolve('/')}#project-name`} variant="outline" size="sm" class="hidden sm:inline-flex"><Plus /> New project</Button>
+					<Button href="/auth/account" rel="external" variant="outline" size="sm">Account</Button>
 					<Button variant="outline" size="icon-sm" aria-label="Toggle color theme" onclick={toggleMode}>
 						<Moon class="dark:hidden" /><Sun class="hidden dark:inline" />
 					</Button>

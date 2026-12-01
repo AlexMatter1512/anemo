@@ -41,7 +41,7 @@ services:
       temporal:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/health', timeout=2).close()"]
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/auth/login', timeout=2).close()"]
       interval: 2s
       timeout: 3s
       retries: 15
