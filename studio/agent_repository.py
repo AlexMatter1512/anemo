@@ -13,7 +13,10 @@ ABANDONED = "The request was interrupted. You can try again."
 TURN_COLUMNS = "id, provider, model, prompt, answer, citations, activity, status, created_at"
 IS_INTERRUPTED = "status = 'running' AND created_at <= statement_timestamp() - INTERVAL '5 minutes'"
 CHAT_COLUMNS = """c.id, c.project_id, p.name AS project_name, c.title, c.provider,
-                  c.model, c.created_at, c.updated_at"""
+                  c.model, c.created_at, c.updated_at, u.username AS owner_name,
+                  (c.user_id = %s) AS can_continue"""
+CHAT_SOURCE = """studio_agent_chats AS c JOIN projects AS p ON p.id = c.project_id
+                 JOIN studio_users AS u ON u.id = c.user_id"""
 
 
 def initialize_agent_history() -> None:
@@ -31,6 +34,8 @@ def initialize_agent_history() -> None:
             );
             CREATE INDEX IF NOT EXISTS studio_agent_chats_by_user
                 ON studio_agent_chats (user_id, updated_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS studio_agent_chats_by_project
+                ON studio_agent_chats (project_id, updated_at DESC, id DESC);
             CREATE TABLE IF NOT EXISTS studio_agent_turns (
                 user_id TEXT NOT NULL REFERENCES studio_users(id),
                 id TEXT NOT NULL,
@@ -105,11 +110,13 @@ def _require_project(db, project_id: str) -> None:
         raise Problem(404, "Project does not exist.")
 
 
-def _chat(db, user_id: str, chat_id: str) -> dict:
+def _chat(db, user_id: str, chat_id: str, *, administrator: bool = False,
+          project_id: str | None = None) -> dict:
     chat = db.execute(
-        f"""SELECT {CHAT_COLUMNS} FROM studio_agent_chats AS c JOIN projects AS p ON p.id = c.project_id
-            WHERE c.user_id = %s AND c.id = %s""",
-        (user_id, chat_id),
+        f"""SELECT {CHAT_COLUMNS} FROM {CHAT_SOURCE}
+            WHERE c.id = %s AND (c.user_id = %s OR %s)
+              AND (%s::text IS NULL OR c.project_id = %s)""",
+        (user_id, chat_id, user_id, administrator, project_id, project_id),
     ).fetchone()
     if chat is None:
         raise Problem(404, "Chat does not exist.")
@@ -121,11 +128,13 @@ def _require_model(db, user_id: str, provider: str, model: str) -> None:
         raise Problem(403, "That model is not enabled for your account.")
 
 
-def list_chats(user_id: str) -> list[dict]:
+def list_chats(user_id: str, *, project_id: str | None = None, administrator: bool = False) -> list[dict]:
     with database() as db:
         return db.execute(
-            f"""SELECT {CHAT_COLUMNS} FROM studio_agent_chats AS c JOIN projects AS p ON p.id = c.project_id
-                WHERE c.user_id = %s ORDER BY c.updated_at DESC, c.id DESC""", (user_id,),
+            f"""SELECT {CHAT_COLUMNS} FROM {CHAT_SOURCE}
+                WHERE (c.user_id = %s OR %s) AND (%s::text IS NULL OR c.project_id = %s)
+                ORDER BY c.updated_at DESC, c.id DESC""",
+            (user_id, user_id, administrator, project_id, project_id),
         ).fetchall()
 
 
@@ -156,9 +165,10 @@ def change_model(user_id: str, chat_id: str, provider: str, model: str) -> dict:
     return chat
 
 
-def history(user_id: str, chat_id: str) -> tuple[dict, list[dict]]:
+def history(user_id: str, chat_id: str, *, administrator: bool = False,
+            project_id: str | None = None) -> tuple[dict, list[dict]]:
     with database() as db:
-        chat = _chat(db, user_id, chat_id)
+        chat = _chat(db, user_id, chat_id, administrator=administrator, project_id=project_id)
         rows = db.execute(
             f"""SELECT {TURN_COLUMNS}, ({IS_INTERRUPTED}) AS interrupted
                 FROM studio_agent_turns WHERE chat_id = %s

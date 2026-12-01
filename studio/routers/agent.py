@@ -8,7 +8,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -22,6 +22,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 running_turns: set[asyncio.Task] = set()
 ToolName = Literal["list_videos", "motion_intervals", "inspect_frame", "inspect_frame_range"]
+PROJECT_ID_PATTERN = r"^[A-Za-z0-9._-]{1,140}$"
+ProjectQuery = Annotated[str | None, Query(pattern=PROJECT_ID_PATTERN)]
 
 
 class ChatModel(BaseModel):
@@ -30,7 +32,7 @@ class ChatModel(BaseModel):
 
 
 class ChatCreate(ChatModel):
-    project_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,140}$")]
+    project_id: Annotated[str, StringConstraints(pattern=PROJECT_ID_PATTERN)]
 
 
 class AgentRequest(BaseModel):
@@ -53,8 +55,11 @@ def models(request: Request) -> dict:
 
 
 @router.get("/api/agent/chats")
-def chats(request: Request) -> dict:
-    return {"chats": agent_repository.list_chats(request.state.user.id)}
+def chats(request: Request, project_id: ProjectQuery = None) -> dict:
+    user = request.state.user
+    return {"chats": agent_repository.list_chats(
+        user.id, project_id=project_id, administrator=user.role == "admin",
+    )}
 
 
 @router.post("/api/agent/chats", status_code=201)
@@ -63,8 +68,11 @@ def create_chat(request: Request, body: ChatCreate) -> dict:
 
 
 @router.get("/api/agent/chats/{chat_id}")
-def history(request: Request, chat_id: str) -> dict:
-    chat, turns = agent_repository.history(request.state.user.id, chat_id)
+def history(request: Request, chat_id: str, project_id: ProjectQuery = None) -> dict:
+    user = request.state.user
+    chat, turns = agent_repository.history(
+        user.id, chat_id, administrator=user.role == "admin", project_id=project_id,
+    )
     return {"chat": chat, "turns": turns}
 
 
