@@ -1,7 +1,7 @@
 # Anemo
 
 Anemo is a demo web studio for reviewing and labeling underwater video.
-<img src="docs/screenshot.png" alt="screenshot" width="50%"/>
+<img src="docs/screenshot.png" alt="screenshot"/>
 
 # The task
 
