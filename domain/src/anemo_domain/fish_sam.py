@@ -21,7 +21,8 @@ def _source_version(build, video):
     return build["tracks_key"], video["id"], video["media_key"], video["frame_count"]
 
 
-def start(build_id, revision, mode, frame, prompts, scope="full", rank=None, start_frame=None, end_frame=None):
+def start(build_id, revision, mode, frame, prompts, scope="full", rank=None, start_frame=None, end_frame=None,
+          *, user_id):
     with s.database() as db:
         build, video = _review_source(db, build_id, revision)
     first, last = fish_steps.resolve_range(build, video, scope, rank, start_frame, end_frame)
@@ -41,8 +42,9 @@ def start(build_id, revision, mode, frame, prompts, scope="full", rank=None, sta
         current, current_video = _review_source(db, build_id, revision)
         if _source_version(current, current_video) != _source_version(build, video):
             raise s.Problem(409, "The video or its tracks changed. Reload the build before tracking.")
-        job = s.add_job(db, current["project_id"], "fish_sam", params, current_video["id"])
-    logger.info("Fish SAM queued build_id=%s job_id=%s revision=%s mode=%s", build_id, job["id"], revision, mode)
+        job = s.add_job(db, current["project_id"], "fish_sam", params, current_video["id"], user_id=user_id)
+    logger.info("Fish SAM queued user_id=%s build_id=%s job_id=%s revision=%s mode=%s",
+                user_id, build_id, job["id"], revision, mode)
     return job
 
 

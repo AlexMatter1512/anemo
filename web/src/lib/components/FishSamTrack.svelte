@@ -5,6 +5,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import FishMotionChart from './FishMotionChart.svelte';
 	import FishRangeFields from './FishRangeFields.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 	import { fishError, fishPath, frameBounds, type FishBuildDetail, type FishRange, type Timeline } from './fish-workflow.js';
 	import { VideoScrubSeek } from './video-scrub.js';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
@@ -503,7 +504,7 @@
 				</div>
 				{#if runningId && tracking}
 					<div class="grid gap-1">
-						<p class="fish-quiet" role="status">{tracking.job.message || 'Tracking fish'}</p>
+						<JobWorkerMessage job={tracking.job} />
 						<Progress max={1} value={tracking.job.progress} aria-label="SAM tracking progress" />
 						<div><Button size="sm" variant="outline" disabled={busy} onclick={cancel}>Cancel tracking</Button></div>
 					</div>

@@ -11,6 +11,8 @@ export type Video = {
   created_at: string | null;
   job_id?: string | null;
   error?: string | null;
+  has_motion_analysis?: boolean;
+  has_detection?: boolean;
 };
 export type Model = {
   id: string;
@@ -33,6 +35,10 @@ export type Dataset = {
   frame_count: number;
 };
 export type Label = { id: string; name: string };
+export type WorkerRole = "cpu" | "ml" | "control" | "provider";
+export type WorkerInventory = Record<WorkerRole, number | null> & {
+  busy?: Record<WorkerRole, boolean | null>;
+};
 export type Job = {
   id: string;
   kind: string;
@@ -45,6 +51,7 @@ export type Job = {
   model_id?: string;
   build_id?: string;
   track_id?: string;
+  worker_roles?: WorkerRole[];
 };
 export type Run = {
   id: string;
@@ -126,12 +133,12 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(
+export async function apiResponse(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<Response> {
   const form = body instanceof FormData;
   const res = await fetch("/api" + path, {
     method,
@@ -159,6 +166,16 @@ export async function api<T>(
       res.status,
     );
   }
+  return res;
+}
+
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const res = await apiResponse(path, method, body, signal);
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
@@ -166,7 +183,9 @@ export const readable = (value: string) =>
   value.replace(/[_-]/g, " ").replace(/^./, (c) => c.toUpperCase());
 export const jobLabel = (job: Job) =>
   job.kind === "fish_identify_track" && job.track_id
-    ? "Identify Track " + job.track_id + " with BioCLIP"
+    ? "Identify Track " + job.track_id
+    : job.kind === "video_motion"
+    ? "Motion Analysis"
     : readable(job.kind);
 export function clock(seconds: number | null | undefined) {
   const value = Math.max(0, Math.floor(seconds || 0));
@@ -196,4 +215,5 @@ export type Route = {
   view: View;
   video: string;
   build: string;
+  frame?: number;
 };

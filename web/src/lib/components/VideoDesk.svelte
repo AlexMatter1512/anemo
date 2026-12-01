@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		ApiError, api, classColor, clock, date, errorText, readable,
 		type Detail, type Manifest, type Result, type Route, type Run, type Video
@@ -9,11 +10,14 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import IndexedVideoPlayer from './IndexedVideoPlayer.svelte';
 	import DetectionTimeline from './DetectionTimeline.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
+	import VideoMotionAnalysis from './VideoMotionAnalysis.svelte';
 	import { resourceStatusClass } from './resource-ui.js';
 
-	let { detail, video, refresh, href }: {
+	let { detail, video, citedFrame, refresh, href }: {
 		detail: Detail;
 		video: Video;
+		citedFrame?: number;
 		refresh: () => Promise<void>;
 		href: (target: Partial<Route>) => string;
 	} = $props();
@@ -35,6 +39,7 @@
 	let classScope = $state<Run['class_scope']>('dataset');
 	let confidence = $state(0.25);
 	let results = $state.raw<Result[]>([]);
+	let resultsRunId = $state('');
 	let resultsBusy = $state(false);
 	let resultsError = $state('');
 	let resultsRetry = $state(0);
@@ -51,8 +56,10 @@
 		(left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? '')
 	));
 	const currentRun = $derived(runs.find((run) => run.id === selectedRunId) ?? runs[0]);
+	const runClassNames = $derived(models.find((entry) => entry.id === currentRun?.model_id)?.classes ?? []);
 	const runId = $derived(currentRun?.id);
 	const runJob = $derived((detail.jobs ?? []).find((job) => job.id === runId));
+	const importJob = $derived(detail.jobs.find((job) => job.id === video.job_id));
 	const runStatus = $derived(runJob?.status ?? currentRun?.status);
 	const resultsByFrame = $derived(new Map(results.map((result) => [result.index, result])));
 	const current = $derived(resultsByFrame.get(manifest?.frames[frame]?.index ?? frame));
@@ -61,6 +68,13 @@
 		video.duration === null ? null : clock(video.duration),
 		video.frame_count === null ? null : `${video.frame_count.toLocaleString()} frames`
 	].filter(Boolean).join(' · '));
+
+	$effect(() => {
+		const target = citedFrame;
+		if (!player || target === undefined) return;
+		const position = manifest?.frames.findIndex(({ index }) => index === target) ?? target;
+		if (position >= 0) untrack(() => player?.seek(position));
+	});
 
 	$effect(() => {
 		const path = videoPath;
@@ -90,6 +104,7 @@
 		const status = runStatus;
 		void resultsRetry;
 		results = [];
+		resultsRunId = '';
 		resultsError = '';
 		resultsBusy = Boolean(id && status === 'completed');
 		if (!id || status !== 'completed') return;
@@ -99,6 +114,7 @@
 				if (request.signal.aborted) return;
 				if (!Array.isArray(next)) throw new Error('The analysis returned an invalid result.');
 				results = next;
+				resultsRunId = id;
 			})
 			.catch((error: unknown) => {
 				if (!request.signal.aborted) resultsError = `Couldn’t load analysis results. ${errorText(error)}`;
@@ -163,10 +179,11 @@
 	<Card.Root class="gap-3 p-5">
 		<h2 class="text-base font-semibold">{video.status === 'failed' ? 'Video import failed' : video.status === 'processing' ? 'Preparing your video' : 'Video unavailable'}</h2>
 		{#if video.error}<p role="alert" class="text-sm text-destructive">{video.error}</p>{/if}
+		{#if importJob?.status === 'queued'}<JobWorkerMessage job={importJob} />{/if}
 		<Button href={href({ view: 'jobs', video: '', build: '' })} variant="outline" size="sm" class="w-fit">View jobs</Button>
 	</Card.Root>
 {:else}
-	<div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_19rem]">
+	<div class="grid items-start gap-5 @min-[64rem]/workspace:grid-cols-[minmax(0,1fr)_19rem]">
 		<div class="grid min-w-0 gap-5">
 			<IndexedVideoPlayer {video} {manifest} bind:frame boxes={current?.boxes} bind:this={player} />
 			{#if manifestError}
@@ -175,6 +192,14 @@
 					<Button size="xs" variant="outline" onclick={() => (manifestRetry += 1)}>Retry timestamps</Button>
 				</div>
 			{/if}
+			{#if runStatus === 'completed' && resultsRunId && resultsRunId === runId}
+				{#key resultsRunId}
+					<DetectionTimeline {results} frames={manifest?.frames} currentIndex={frame}
+						duration={video.duration ?? undefined} classNames={runClassNames} select={(position) => player?.seek(position)} />
+				{/key}
+			{/if}
+			<VideoMotionAnalysis {video} jobs={detail.jobs} {manifest} selected={frame}
+				seek={(index) => player?.seek(index)} {refresh} />
 			{#if currentRun}
 				<Card.Root class="gap-4 py-4">
 					<Card.Header class="px-4 sm:px-5">
@@ -188,7 +213,9 @@
 								{#each runs as run (run.id)}<option value={run.id}>{runLabel(run)}</option>{/each}
 							</select>
 						</label>
-						{#if runStatus === 'running' && runJob}
+						{#if runStatus === 'queued' && runJob}
+							<JobWorkerMessage job={runJob} />
+						{:else if runStatus === 'running' && runJob}
 							<Progress max={1} value={runJob.progress} aria-label="Detector progress" />
 						{/if}
 						{#if runStatus === 'failed' && runJob}<p role="alert" class="text-destructive">{runJob.error || runJob.message}</p>{/if}
@@ -205,9 +232,6 @@
 						{/if}
 					</Card.Content>
 				</Card.Root>
-			{/if}
-			{#if results.length}
-				<DetectionTimeline {results} {current} select={(index) => player?.seek(index)} />
 			{/if}
 		</div>
 

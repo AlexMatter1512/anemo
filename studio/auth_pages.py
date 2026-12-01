@@ -1,9 +1,8 @@
-"""Self-contained pages for signing in to Studio."""
+"""Self-contained authentication pages."""
 
 from html import escape
 
 from fastapi.responses import HTMLResponse
-
 
 STYLE = """
     :root {
@@ -63,7 +62,7 @@ STYLE = """
     form { display: grid; gap: 1rem; margin-top: 1.25rem; }
     label { display: block; font-size: .92rem; font-weight: 600; }
     input, button { font: inherit; border-radius: .5rem; }
-    input:not([type=hidden]) {
+    input:not([type=hidden], [type=checkbox]) {
         width: 100%;
         min-height: 2.75rem;
         margin-top: .3rem;
@@ -74,13 +73,6 @@ STYLE = """
     }
     .hint { margin-top: .25rem; font-size: .85rem; }
     form[hidden] { display: none; }
-    .invitation {
-        margin-top: 1.25rem;
-        padding-top: 1rem;
-        border-top: 1px solid var(--border);
-    }
-    .invitation h2 { margin: 0; font-size: 1.125rem; }
-    .invitation-fields { display: grid; gap: .75rem; margin-top: 1rem; }
     button {
         min-height: 2.75rem;
         padding: .45rem .75rem;
@@ -232,45 +224,4 @@ def login_page(error: str = "", *, status_code: int = 200, next_path: str = "/")
 </form>""",
         error=error,
         status_code=status_code,
-    )
-
-
-def account_page(
-    username: str,
-    *,
-    can_invite: bool = False,
-    invite_url: str = "",
-    invite_token: str = "",
-) -> HTMLResponse:
-    invitation = ""
-    if can_invite:
-        fields = ""
-        if invite_url and invite_token:
-            fields = f"""<div class="invitation-fields">
-    <div>
-        <label for="invite-link">Invite link</label>
-        <input id="invite-link" type="url" value="{escape(invite_url, quote=True)}" readonly>
-    </div>
-    <div>
-        <label for="invite-token">Invite token</label>
-        <input id="invite-token" value="{escape(invite_token, quote=True)}" readonly>
-    </div>
-</div>"""
-        invitation = f"""<section class="invitation" aria-labelledby="invitation-heading">
-    <h2 id="invitation-heading">Invite someone</h2>
-    <p>Each invitation expires after 24 hours and creates one account.</p>
-    <form method="post" action="/auth/invitations">
-        <button type="submit">Create invitation</button>
-    </form>
-    {fields}
-</section>"""
-
-    return _page(
-        "Your account",
-        f"You are signed in as {username}.",
-        f"""{invitation}
-<form method="post" action="/auth/logout">
-    <button type="submit">Sign out</button>
-</form>
-<p><a href="/">Back to projects</a></p>""",
     )

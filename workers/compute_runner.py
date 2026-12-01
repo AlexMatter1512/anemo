@@ -102,7 +102,7 @@ def run(role: str, request: Path) -> int:
         else:
             store.write_json(f"{key}/summary.json", summary)
         if step == "export":
-            progress = {"progress": 0.1, "message": "Dataset ready · waiting for ML worker", "status": "queued"}
+            progress = {"progress": 0.1, "message": "Dataset ready", "status": "queued", "step": "train"}
             progress_key = f"{base}/progress.json"
             if connection:
                 azure_storage.write_json(progress_key, progress, connection=connection, overwrite=True)

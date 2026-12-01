@@ -24,9 +24,15 @@
 	const height = 152;
 	const padding = 8;
 	const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+	let showRaw = $state(false);
+	let logScale = $state(false);
+
 	// Each completed detection resets the display defaults. The checkboxes can override them.
-	let showRaw = $derived(!completedDetectionId);
-	let logScale = $derived(!completedDetectionId);
+	$effect(() => {
+		void completedDetectionId;
+		showRaw = false;
+		logScale = false;
+	});
 	let totalTime = $derived(Math.max(duration, motion.points.at(-1)?.time ?? 0));
 	let firstFrame = $derived(frameBounds?.first ?? 0);
 	let lastFrame = $derived(frameBounds?.last ?? count - 1);

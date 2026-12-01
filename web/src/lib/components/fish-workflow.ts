@@ -77,7 +77,7 @@ export type FishTrack = {
 	id: string;
 	candidates: Crop[];
 	selected: string[];
-	proposals: { name: string; common_name?: string; score: number }[];
+	proposals: { name: string; common_name?: string | null; score: number | null }[];
 	species: string | null;
 	decision: 'pending' | SpeciesDecision['decision'];
 	needs_review: boolean;
@@ -94,6 +94,7 @@ export type FishTrack = {
 export type FishBuildDetail = FishBuild & {
 	workflow?: 'guided' | 'automatic';
 	motion_state?: 'pending' | 'skipped' | 'completed';
+	motion_reused?: boolean;
 	intervals?: MotionInterval[];
 	detection_runs?: {
 		job_id: string;

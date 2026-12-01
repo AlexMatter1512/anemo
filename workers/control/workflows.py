@@ -2,29 +2,16 @@
 
 from datetime import timedelta
 
+from anemo_domain.job_routing import ROLE_QUEUES, STEP_ROLES
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
 from shared import VideoProbeResult
 
-CONTROL = "studio-control"
-CPU = "studio-cpu"
-ML = "studio-ml"
-
-STEP_QUEUES = {
-    "import": CPU,
-    "export": CPU,
-    "fish_motion": CPU,
-    "analysis": ML,
-    "fish_detect": ML,
-    "fish_search": ML,
-    "fish_identify": ML,
-    "fish_identify_track": ML,
-    "fish_sam": ML,
-    "track": ML,
-    "train": ML,
-}
+CONTROL = ROLE_QUEUES["control"]
+CPU = ROLE_QUEUES["cpu"]
+STEP_QUEUES = {step: ROLE_QUEUES[role] for step, role in STEP_ROLES.items()}
 
 
 @workflow.defn
@@ -70,7 +57,7 @@ class StudioJob:
                 if queue is None:
                     raise ApplicationError(f"Unknown compute step: {step}", non_retryable=True)
                 result = await workflow.execute_activity(
-                    "compute",
+                    "identify_with_provider" if step == "fish_identify_provider" else "compute",
                     {**spec, "step": step, "previous": result["key"] if result else None},
                     task_queue=queue,
                     start_to_close_timeout=timedelta(days=3),

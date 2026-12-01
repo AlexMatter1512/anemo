@@ -6,16 +6,36 @@ import logging
 from anemo_domain import fish_builder, fish_identification
 from psycopg.rows import DictRow
 
-from project_repository import database
+from project_repository import ProjectProblem, database
 
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "train", "fish_sam", "fish_identify_track", *fish_builder.JOB_STAGES}
+SUPPORTED_JOB_KINDS = {
+    "import", "analysis", "track", "train", "video_motion", "fish_sam", "fish_identify_track",
+    *fish_builder.JOB_STAGES,
+}
 
 
 class JobConflict(Exception):
     pass
+
+
+def initialize_job_ownership() -> None:
+    with database(write=True) as db:
+        db.execute("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = 'jobs'::regclass AND conname = 'jobs_user_id_fkey'
+                ) THEN
+                    ALTER TABLE jobs ADD CONSTRAINT jobs_user_id_fkey
+                    FOREIGN KEY (user_id) REFERENCES studio_users(id);
+                END IF;
+            END;
+            $$;
+            """)
 
 
 def get_job(job_id: str) -> DictRow | None:
@@ -48,7 +68,7 @@ def cancel_job(job_id: str) -> DictRow | None:
     return cancelled
 
 
-def retry_job(job_id: str) -> DictRow | None:
+def retry_job(job_id: str, *, user_id: str | None = None) -> DictRow | None:
     with database(write=True) as db:
         job = db.execute("SELECT * FROM jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
         if job is None:
@@ -57,6 +77,25 @@ def retry_job(job_id: str) -> DictRow | None:
             raise JobConflict("Only failed or cancelled jobs can be retried.")
         if job["kind"] not in SUPPORTED_JOB_KINDS:
             raise JobConflict("Retry is not available for this job type.")
+        if job["kind"] in {"fish_identify", "fish_identify_track"}:
+            settings = json.loads(job["params"]).get("settings", {})
+            if settings.get("identification_provider") and job["user_id"] != user_id:
+                raise ProjectProblem(403, "Only the user who requested provider identification can retry it.")
+        if job["kind"] == "video_motion":
+            params = json.loads(job["params"])
+            current = db.execute(
+                "SELECT 1 FROM videos WHERE id=%s AND status='ready' AND media_key=%s",
+                (job["video_id"], params["media"]),
+            ).fetchone()
+            if current is None:
+                raise JobConflict("The video changed. Run motion analysis on the current video.")
+            active = db.execute(
+                """SELECT 1 FROM jobs WHERE video_id=%s AND kind='video_motion'
+                   AND status IN ('queued','running') LIMIT 1""",
+                (job["video_id"],),
+            ).fetchone()
+            if active is not None:
+                raise JobConflict("Motion analysis is already running for this video.")
 
         queued = db.execute(
             """

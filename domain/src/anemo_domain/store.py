@@ -15,6 +15,7 @@ from psycopg import IsolationLevel
 from psycopg.rows import dict_row
 
 from . import azure_storage
+from .job_routing import roles_for_job
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, video_id TEXT REFERENCES videos,
             model_id TEXT, kind TEXT, status TEXT, params TEXT, generation INTEGER DEFAULT 1, dispatched INTEGER DEFAULT 0,
             result_key TEXT, error TEXT, created_at TEXT);
+        ALTER TABLE jobs ADD COLUMN IF NOT EXISTS user_id TEXT;
         CREATE TABLE IF NOT EXISTS models(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects, name TEXT, checkpoint TEXT,
             classes TEXT, parent_model_id TEXT, dataset_ids TEXT, metrics TEXT, created_at TEXT);
         CREATE TABLE IF NOT EXISTS cancellations(workflow_id TEXT PRIMARY KEY);
@@ -131,6 +133,7 @@ def init():
             PRIMARY KEY(build_id,track_id));
         CREATE INDEX IF NOT EXISTS pending_jobs ON jobs(dispatched,status);
         CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs (project_id, created_at DESC NULLS LAST, id DESC);
+        CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs (user_id, created_at DESC NULLS LAST, id DESC);
         CREATE INDEX IF NOT EXISTS videos_by_project ON videos (project_id, created_at DESC NULLS LAST, id DESC);
         CREATE INDEX IF NOT EXISTS import_jobs_by_video ON jobs (video_id, created_at DESC NULLS LAST, id DESC)
             WHERE kind = 'import';
@@ -156,12 +159,12 @@ def rows(db, query, args=()):
     return db.execute(query, args).fetchall()
 
 
-def add_job(db, project, kind, params, video=None, model=None):
+def add_job(db, project, kind, params, video=None, model=None, *, user_id):
     job_id = uid()
     db.execute(
-        """INSERT INTO jobs(id,project_id,video_id,model_id,kind,status,params,created_at)
-        VALUES (%s,%s,%s,%s,%s,'queued',%s,%s)""",
-        (job_id, project, video, model, kind, json.dumps(params), now()),
+        """INSERT INTO jobs(id,project_id,video_id,model_id,kind,status,params,created_at,user_id)
+        VALUES (%s,%s,%s,%s,%s,'queued',%s,%s,%s)""",
+        (job_id, project, video, model, kind, json.dumps(params), now(), user_id),
     )
     return one(db, "jobs", job_id)
 
@@ -169,16 +172,19 @@ def add_job(db, project, kind, params, video=None, model=None):
 def job_view(row: dict, *, read_progress: bool = True) -> dict:
     fields = ("id", "project_id", "video_id", "model_id", "kind", "status", "error", "created_at")
     result = {field: row[field] for field in fields}
-    if row["kind"] in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
+    result["user_id"] = row.get("user_id")
+    kind = row["kind"]
+    params = {}
+    if kind in ("fish_detect", "fish_identify", "fish_identify_track", "fish_sam", "fish_motion", "fish_search"):
         params = json.loads(row["params"])
         result["build_id"] = params["build_id"]
-        if row["kind"] == "fish_identify_track":
+        if kind == "fish_identify_track":
             result["track_id"] = params["track_id"]
     status = row["status"]
     result.update(
         progress=1 if status == "completed" else 0,
         message={
-            "queued": "Waiting for a worker", "running": "Processing", "completed": "Completed",
+            "queued": "Queued", "running": "Processing", "completed": "Completed",
             "failed": "Failed", "cancelled": "Cancelled",
         }.get(status, "Status unknown"),
     )
@@ -192,11 +198,14 @@ def job_view(row: dict, *, read_progress: bool = True) -> dict:
                     progress=progress["progress"], message=progress["message"],
                     status=progress["status"], step=progress.get("step"),
                 )
+                if kind == "train" and progress["status"] == "queued":
+                    result.update(step="train", message="Dataset ready")
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, KeyError) as error:
             logger.warning("Job progress unavailable job_id=%s generation=%s error_type=%s",
                            row["id"], row["generation"], type(error).__name__)
+    result["worker_roles"] = roles_for_job(kind, params, result.get("step"))
     return result
 
 

@@ -2,7 +2,7 @@ import logging
 from typing import Annotated, Literal
 
 import psycopg
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 import azure_storage
@@ -19,14 +19,16 @@ class Inference(BaseModel):
 
 
 @router.post("/api/videos/{video_id}/runs", status_code=202)
-def create_run(video_id: str, body: Inference) -> dict:
+def create_run(video_id: str, body: Inference, request: Request) -> dict:
     try:
-        job = project_repository.create_analysis(video_id, body.model_id, body.confidence, body.class_scope)
+        job = project_repository.create_analysis(
+            video_id, body.model_id, body.confidence, body.class_scope, user_id=request.state.user.id,
+        )
     except psycopg.Error:
         logger.warning("Analysis could not be queued video_id=%r", video_id)
         raise HTTPException(503, "Could not queue the analysis.") from None
-    logger.info("Analysis queued project_id=%s video_id=%s job_id=%s model_id=%s",
-                job["project_id"], job["video_id"], job["id"], job["model_id"])
+    logger.info("Analysis queued user_id=%s project_id=%s video_id=%s job_id=%s model_id=%s",
+                job["user_id"], job["project_id"], job["video_id"], job["id"], job["model_id"])
     return project_repository.public_job(job, read_progress=False)
 
 

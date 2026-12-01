@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from typing import Annotated
 
 import psycopg
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, StringConstraints
 
 import annotation_repository as annotations
@@ -62,9 +62,9 @@ def get_masks(video_id: str, index: int, response: Response) -> dict:
 
 
 @router.post("/api/videos/{video_id}/track", status_code=202)
-def create_track(video_id: str, body: annotations.TrackRequest) -> dict:
+def create_track(video_id: str, body: annotations.TrackRequest, request: Request) -> dict:
     try:
-        job = annotations.create_track(video_id, body)
+        job = annotations.create_track(video_id, body, user_id=request.state.user.id)
     except psycopg.Error as error:
         logger.warning("Tracking could not be queued video_id=%r sqlstate=%s", video_id, error.sqlstate)
         raise HTTPException(503, "Could not queue tracking.") from None

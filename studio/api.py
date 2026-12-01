@@ -2,6 +2,8 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager, suppress
+from copy import copy
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 from anemo_domain.store import ArtifactMissing, ArtifactUnavailable
@@ -9,10 +11,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import agent_configuration
+import agent_repository
 import auth_repository
+import job_repository
+from species_provider import initialize_species_provider, provider_worker_loop
 from auth_http import AuthGate, retire_service_worker, router as auth_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
+from routers.agent import router as agent_router
 from routers.annotations import router as annotations_router
 from routers.datasets import router as datasets_router
 from routers.fish import router as fish_router
@@ -24,12 +31,40 @@ from routers.jobs import router as jobs_router
 from routers.models import router as models_router
 from routers.projects import router as projects_router
 from routers.runs import router as runs_router
+from routers.settings import page_router as settings_page_router, router as settings_router
 from routers.training import router as training_router
 from routers.videos import router as videos_router
+from worker_inventory import UNKNOWN_WORKERS, watch_workers
+
+
+def _filter_login_probe(record: logging.LogRecord) -> bool | logging.LogRecord:
+    # Uvicorn supplies the client, method, request target, HTTP version, and status.
+    if record.levelno != logging.INFO or not isinstance(record.args, tuple) or len(record.args) != 5:
+        return True
+    client, method, target, _, _ = record.args
+    if method != "GET" or target.partition("?")[0] != "/auth/login":
+        return True
+
+    try:
+        address = ip_address(client.rpartition(":")[0])
+    except ValueError:
+        return True
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not address.is_loopback:
+        return True
+
+    # The logger already admitted the original INFO record before running this filter.
+    if not logging.getLogger(record.name).isEnabledFor(logging.DEBUG):
+        return False
+    debug_record = copy(record)
+    debug_record.levelno = logging.DEBUG
+    debug_record.levelname = logging.getLevelName(logging.DEBUG)
+    return debug_record
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     formatter = logging.Formatter(
         "%(asctime)s.%(msecs)03dZ %(levelname)s %(name)s %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
@@ -44,13 +79,29 @@ async def lifespan(_app: FastAPI):
     setup_token = await asyncio.to_thread(auth_repository.initialize_auth)
     if setup_token is not None:
         logging.getLogger(__name__).info("Studio first-admin setup token: %s", setup_token)
+    await asyncio.to_thread(job_repository.initialize_job_ownership)
+    await asyncio.to_thread(agent_configuration.initialize_agent_configuration)
+    await asyncio.to_thread(initialize_species_provider)
+    await asyncio.to_thread(agent_repository.initialize_agent_history)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")
+    provider_worker = asyncio.create_task(provider_worker_loop(), name="species-provider")
+    app.state.worker_inventory = UNKNOWN_WORKERS
+    worker_inventory = asyncio.create_task(watch_workers(app), name="worker-inventory")
+    access_log = logging.getLogger("uvicorn.access")
+    access_log.addFilter(_filter_login_probe)
     try:
         yield
     finally:
+        access_log.removeFilter(_filter_login_probe)
         dispatcher.cancel()
+        provider_worker.cancel()
+        worker_inventory.cancel()
         with suppress(asyncio.CancelledError):
             await dispatcher
+        with suppress(asyncio.CancelledError):
+            await provider_worker
+        with suppress(asyncio.CancelledError):
+            await worker_inventory
 
 
 app = FastAPI(title="Anemo Studio", lifespan=lifespan)
@@ -79,9 +130,12 @@ def health() -> dict[str, str]:
 
 
 app.include_router(auth_router)
+app.include_router(settings_router)
+app.include_router(settings_page_router)
 app.include_router(signup_router)
 app.add_api_route("/service-worker.js", retire_service_worker, methods=["GET"], include_in_schema=False)
 app.include_router(projects_router)
+app.include_router(agent_router)
 app.include_router(annotations_router)
 app.include_router(datasets_router)
 app.include_router(fish_router)

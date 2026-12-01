@@ -8,6 +8,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import psycopg
+from anemo_domain.job_routing import JOB_STEPS, ROLE_QUEUES, steps_for_job
 from psycopg.rows import DictRow
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
@@ -18,13 +19,7 @@ from project_repository import database
 
 
 log = logging.getLogger(__name__)
-CONTROL_QUEUE = "studio-control"
-JOB_STEPS = {
-    "import": ["import"], "analysis": ["analysis"], "track": ["track"],
-    "fish_motion": ["fish_motion"], "fish_search": ["fish_search"], "fish_sam": ["fish_sam"],
-    "fish_detect": ["fish_detect"], "fish_identify": ["fish_identify"], "fish_identify_track": ["fish_identify_track"],
-    "train": ["export", "train"],
-}
+CONTROL_QUEUE = ROLE_QUEUES["control"]
 
 
 def _pending_jobs() -> list[DictRow]:
@@ -98,7 +93,8 @@ async def _dispatch_job(client: Client, job: DictRow) -> None:
         log.error("Invalid job parameters job_id=%s generation=%s kind=%s", job_id, generation, kind)
         return
 
-    spec = {"id": job_id, "generation": generation, "kind": kind, "params": params, "steps": JOB_STEPS[kind]}
+    steps = steps_for_job(kind, params)
+    spec = {"id": job_id, "generation": generation, "kind": kind, "params": params, "steps": steps}
     outcome = "started"
     try:
         await client.start_workflow(

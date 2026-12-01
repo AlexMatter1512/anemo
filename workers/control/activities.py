@@ -87,7 +87,7 @@ def _publish(spec: dict) -> None:
                 _cancel_superseded(db, job, "Superseded fish build stage")
                 return
             if kind == "fish_detect":
-                fish_builder.after_detection(db, build, key)
+                fish_builder.after_detection(db, build, key, user_id=job["user_id"])
             elif kind == "fish_identify":
                 fish_builder.after_identification(db, build, key)
             elif kind == "fish_motion":

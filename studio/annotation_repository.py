@@ -140,7 +140,7 @@ def save_annotation(video_id: str, body: Annotation) -> DictRow:
     return saved
 
 
-def create_track(video_id: str, body: TrackRequest) -> DictRow:
+def create_track(video_id: str, body: TrackRequest, *, user_id: str) -> DictRow:
     with database() as db:
         annotation = _ready_revision(db, video_id, body.revision)
     if not annotation["media_key"]:
@@ -167,10 +167,10 @@ def create_track(video_id: str, body: TrackRequest) -> DictRow:
                 raise ProjectProblem(409, "Video preparation changed. Reload this video before tracking.")
             job = db.execute(
                 """
-                INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at)
-                VALUES (%s, %s, %s, 'track', 'queued', %s, %s) RETURNING *
+                INSERT INTO jobs (id, project_id, video_id, kind, status, params, created_at, user_id)
+                VALUES (%s, %s, %s, 'track', 'queued', %s, %s, %s) RETURNING *
                 """,
-                (job_id, current["project_id"], video_id, json.dumps(params), datetime.now(UTC).isoformat()),
+                (job_id, current["project_id"], video_id, json.dumps(params), datetime.now(UTC).isoformat(), user_id),
             ).fetchone()
             db.execute("UPDATE annotations SET active_track=%s WHERE video_id=%s", (job_id, video_id))
     except ProjectProblem:
@@ -181,7 +181,8 @@ def create_track(video_id: str, body: TrackRequest) -> DictRow:
             logger.warning("Unused tracking input could not be removed video_id=%s job_id=%s", video_id, job_id)
         raise
 
-    logger.info("Tracking queued video_id=%s job_id=%s revision=%s mode=%s", video_id, job_id, body.revision, body.mode)
+    logger.info("Tracking queued user_id=%s video_id=%s job_id=%s revision=%s mode=%s",
+                user_id, video_id, job_id, body.revision, body.mode)
     return job
 
 

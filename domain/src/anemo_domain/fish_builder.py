@@ -136,9 +136,13 @@ def detail(build):
                                       else "manual" if kept is not None else decision.get("source")),
             "identification_job_id": job_view.get("id"), "identification_status": job_view.get("status"),
             "identification_error": job_view.get("error"), "identification_message": job_view.get("message"),
+            "identification_worker_roles": job_view.get("worker_roles", []),
             "identification_progress": job_view.get("progress"), "identification_crops": params.get("crop_ids", []),
             "identification_candidates": job_settings.get("species_candidates"),
-            "identification_model_id": job_settings.get("identification_model_id", identification.MODEL_ID) if job else None,
+            "identification_model_id": (job_settings.get("identification_model_id", identification.MODEL_ID)
+                                        if job else prediction.get("identification_model_id")),
+            "identification_provider": (job_settings.get("identification_provider")
+                                        if job else prediction.get("identification_provider")),
         })
     settings = json.loads(build["settings"])
     intervals = fish_steps.intervals(build, data)
@@ -152,7 +156,8 @@ def detail(build):
 
 
 def uncertain(prediction, selected):
-    return not prediction.get("top") or len(selected) < 2 or prediction["agree"] * 2 <= len(selected)
+    return (not prediction.get("top") or prediction.get("uncertain", False)
+            or len(selected) < 2 or prediction["agree"] * 2 <= len(selected))
 
 
 def enter(db, bid, status, message, *, job_id=None):
@@ -162,23 +167,25 @@ def enter(db, bid, status, message, *, job_id=None):
     )
 
 
-def enqueue(db, build, kind, message, *, changed=None, model_id=identification.MODEL_ID):
+def enqueue(db, build, kind, message, *, user_id, changed=None, model_id=identification.MODEL_ID, provider=None):
     video = s.one(db, "videos", build["video_id"])
     params = {"build_id": build["id"], "media": video["media_key"],
               "settings": json.loads(build["settings"])}
     if kind == "fish_identify":
         params["settings"]["identification_model_id"] = model_id
+        if provider:
+            params["settings"]["identification_provider"] = provider
         selected = json.loads(build["selections"])
         changed = list(selected) if changed is None else changed
         selection_key = f"inputs/{s.uid()}/crop-selection.json"
         s.write_json(selection_key, {k: selected[k] for k in changed})
         params.update(tracks_key=build["tracks_key"], selection_key=selection_key,
                       previous_species_key=build["species_key"])
-    job = s.add_job(db, build["project_id"], kind, params, build["video_id"])
+    job = s.add_job(db, build["project_id"], kind, params, build["video_id"], user_id=user_id)
     enter(db, build["id"], JOB_STAGES[kind], message, job_id=job["id"])
 
 
-def start(db, vid, name, settings):
+def start(db, vid, name, settings, *, user_id):
     video = s.one(db, "videos", vid)
     if video["status"] != "ready" or not video["media_key"]:
         raise s.Problem(409, "Video preparation must finish first")
@@ -191,7 +198,7 @@ def start(db, vid, name, settings):
            VALUES (%s,%s,%s,%s,%s,'detecting',%s)""",
         (bid, video["project_id"], vid, name, json.dumps(settings), s.now()),
     )
-    enqueue(db, s.one(db, "fish_builds", bid), "fish_detect", "Finding fish tracks")
+    enqueue(db, s.one(db, "fish_builds", bid), "fish_detect", "Finding fish tracks", user_id=user_id)
     return s.one(db, "fish_builds", bid)
 
 
@@ -300,13 +307,19 @@ def edit_tracks(db, bid, revision, **change):
                (json.dumps(decisions), json.dumps(selections), json.dumps(sources), bid))
 
 
-def record_crops(db, build, updates, *, source, discarded=(), excluded_tracks=(), model_id=identification.MODEL_ID):
+def record_crops(db, build, updates, *, source, user_id, discarded=(), excluded_tracks=(),
+                 model_id=identification.MODEL_ID, provider=None):
     selections = json.loads(build["selections"])
     decisions = json.loads(build["decisions"])
     crop_sources = json.loads(build["crop_sources"])
+    previous = {row["id"]: row for row in s.read_json(build["species_key"])["tracks"]} if build["species_key"] else {}
     changed = []
     for tid, ids in updates.items():
-        if build["species_key"] and ids and set(ids) == set(selections.get(tid, [])):
+        prior = previous.get(tid, {})
+        same_model = (prior.get("identification_provider"), prior.get("identification_model_id", identification.MODEL_ID)) == (
+            provider, model_id,
+        )
+        if build["species_key"] and same_model and ids and set(ids) == set(selections.get(tid, [])):
             continue
         if ids:
             decisions.pop(tid, None)
@@ -324,14 +337,16 @@ def record_crops(db, build, updates, *, source, discarded=(), excluded_tracks=()
                (json.dumps(selections), json.dumps(crop_sources), json.dumps(decisions), build["id"]))
     current = s.one(db, "fish_builds", build["id"])
     if any(selections[tid] for tid in changed):
-        enqueue(db, current, "fish_identify", "Identifying selected fish crops", changed=changed, model_id=model_id)
+        enqueue(db, current, "fish_identify", "Identifying selected fish crops",
+                user_id=user_id, changed=changed, model_id=model_id, provider=provider)
     elif build["species_key"]:
         settle_species(db, current)
     else:
         finish(db, current)
 
 
-def review_crops(db, bid, revision, selections, discarded, *, identify=True, settings=None, model_id=identification.MODEL_ID):
+def review_crops(db, bid, revision, selections, discarded, *, user_id, identify=True, settings=None,
+                 model_id=identification.MODEL_ID, provider=None):
     build = require_review(db, bid, revision, "crop_review", "species_review")
     if (settings or not identify) and build["status"] != "crop_review":
         raise s.Problem(409, "Choose identification settings in crop review.")
@@ -379,11 +394,11 @@ def review_crops(db, bid, revision, selections, discarded, *, identify=True, set
     ):
         edits.store_geometry(db, build, data)
         build = s.one(db, "fish_builds", bid)
-    record_crops(db, build, selections, source="human", discarded=discarded,
-                 excluded_tracks={tid for tid, ids in choices.items() if not ids}, model_id=model_id)
+    record_crops(db, build, selections, source="human", user_id=user_id, discarded=discarded,
+                 excluded_tracks={tid for tid, ids in choices.items() if not ids}, model_id=model_id, provider=provider)
 
 
-def after_detection(db, build, key):
+def after_detection(db, build, key, *, user_id):
     tracks_key = f"{key}/tracks.json"
     db.execute("UPDATE fish_builds SET tracks_key=%s WHERE id=%s", (tracks_key, build["id"]))
     build = s.one(db, "fish_builds", build["id"])
@@ -393,7 +408,8 @@ def after_detection(db, build, key):
     elif json.loads(build["settings"])["crop_review"] == "review":
         enter(db, build["id"], "crop_review", "Edit tracks and choose crops for identification.")
     else:
-        record_crops(db, build, {t["id"]: t["selected"] for t in detections}, source="automatic")
+        record_crops(db, build, {t["id"]: t["selected"] for t in detections},
+                     source="automatic", user_id=user_id)
 
 
 def after_identification(db, build, key):

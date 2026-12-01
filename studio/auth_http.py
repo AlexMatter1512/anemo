@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 SIGNUP_PATH = "/signup"
 SIGNUP_CREDENTIALS_PATH = "/signup/credentials"
+ADMIN_SETTINGS_PAGES = {"/settings/team", "/settings/agent"}
 AUTH_FORMS = {
     "/auth/setup", "/auth/setup/admin", "/auth/login", SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH,
 }
@@ -114,7 +115,7 @@ async def _form(request: Request) -> dict[str, str]:
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > 4096:
-            raise HTTPException(413, "The authentication form is too large.")
+            raise HTTPException(413, "The form is too large.")
         body.extend(chunk)
     try:
         return dict(parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=4, errors="strict"))
@@ -152,7 +153,9 @@ class AuthGate:
         async def send_private(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                headers["Cache-Control"] = "private, no-store"
+                directives = headers.get("Cache-Control", "").lower().split(",")
+                no_transform = any(directive.strip() == "no-transform" for directive in directives)
+                headers["Cache-Control"] = "private, no-store, no-transform" if no_transform else "private, no-store"
                 if auth_path:
                     # Preserve Origin on same-origin form submissions for the check below.
                     headers["Referrer-Policy"] = "same-origin"
@@ -171,6 +174,10 @@ class AuthGate:
                 if user is None:
                     response = await self._sign_in_response(request)
                     await response(scope, receive, send_private)
+                    return
+                if user.role != "admin" and path.rstrip("/") in ADMIN_SETTINGS_PAGES:
+                    await JSONResponse({"detail": "Only the administrator can manage these settings."},
+                                       status_code=403)(scope, receive, send_private)
                     return
                 request.state.user = user
         except psycopg.Error as error:
@@ -272,21 +279,8 @@ async def login(request: Request):
 
 
 @router.get("/account")
-async def account(request: Request):
-    user = request.state.user
-    return auth_pages.account_page(user.username, can_invite=user.role == "admin")
-
-
-@router.post("/invitations")
-async def issue_invitation(request: Request):
-    user = request.state.user
-    try:
-        token = await run_in_threadpool(accounts.issue_invitation, user.id)
-    except accounts.AuthProblem as error:
-        raise HTTPException(error.status, str(error)) from None
-    return auth_pages.account_page(
-        user.username, can_invite=True, invite_url=f"{_origin(request)}{SIGNUP_PATH}#{token}", invite_token=token,
-    )
+async def account_redirect():
+    return _redirect("/settings/")
 
 
 @router.post("/logout")

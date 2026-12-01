@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 
 from anemo_domain import fish_builder, fish_sam, store
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 router = APIRouter()
@@ -34,8 +34,8 @@ class AddSamTrack(BaseModel):
 
 
 @router.post("/api/fish-builds/{build_id}/sam", status_code=202)
-def start_sam(build_id: str, body: SamTracking) -> dict:
-    job = fish_sam.start(build_id, **body.model_dump())
+def start_sam(build_id: str, body: SamTracking, request: Request) -> dict:
+    job = fish_sam.start(build_id, user_id=request.state.user.id, **body.model_dump())
     return store.job_view(job, read_progress=False)
 
 

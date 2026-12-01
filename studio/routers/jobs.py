@@ -2,15 +2,21 @@ import logging
 from collections.abc import Callable
 
 import psycopg
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from psycopg.rows import DictRow
 
 import job_repository
 import project_repository
+from worker_inventory import UNKNOWN_WORKERS, WorkerSnapshot
 
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+@router.get("/api/workers")
+async def get_workers(request: Request) -> WorkerSnapshot:
+    return getattr(request.app.state, "worker_inventory", UNKNOWN_WORKERS)
 
 
 def _job_response(job_id: str, action: str, operation: Callable[[str], DictRow | None]) -> dict:
@@ -37,5 +43,5 @@ def cancel_job(job_id: str) -> dict:
 
 
 @router.post("/api/jobs/{job_id}/retry")
-def retry_job(job_id: str) -> dict:
-    return _job_response(job_id, "retry", job_repository.retry_job)
+def retry_job(job_id: str, request: Request) -> dict:
+    return _job_response(job_id, "retry", lambda id: job_repository.retry_job(id, user_id=request.state.user.id))

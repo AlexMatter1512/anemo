@@ -5,7 +5,7 @@ from typing import Annotated
 
 import psycopg
 from anemo_domain import store
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StringConstraints
 
 
@@ -23,7 +23,7 @@ class TrainingRequest(BaseModel):
 
 
 @router.post("/api/projects/{project_id}/train", status_code=202)
-def train(project_id: str, body: TrainingRequest) -> dict:
+def train(project_id: str, body: TrainingRequest, request: Request) -> dict:
     dataset_ids = list(dict.fromkeys(body.dataset_ids))
     try:
         with store.database(write=True) as db:
@@ -44,11 +44,12 @@ def train(project_id: str, body: TrainingRequest) -> dict:
                     "snapshots": [dataset["snapshot"] for dataset in datasets],
                 },
                 model=body.model_id,
+                user_id=request.state.user.id,
             )
     except psycopg.Error as error:
         logger.warning("Training request failed project_id=%r sqlstate=%s", project_id, error.sqlstate)
         raise HTTPException(503, "Could not queue detector training.") from None
 
-    logger.info("Training queued project_id=%s job_id=%s model_id=%s dataset_count=%d",
-                project_id, job["id"], body.model_id, len(dataset_ids))
+    logger.info("Training queued user_id=%s project_id=%s job_id=%s model_id=%s dataset_count=%d",
+                job["user_id"], project_id, job["id"], body.model_id, len(dataset_ids))
     return store.job_view(job, read_progress=False)
