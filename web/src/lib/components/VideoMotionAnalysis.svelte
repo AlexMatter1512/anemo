@@ -5,6 +5,7 @@
 	import { api, errorText, isActive, type Job, type Manifest, type Video } from '#lib/domain.js';
 	import type { MotionInterval, MotionSignal } from './fish-workflow.js';
 	import FishMotionChart from './FishMotionChart.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 	import { framePositionAtTime, videoTimestamp } from './video-timing.js';
 
 	type Analysis = {
@@ -97,7 +98,7 @@
 	</Card.Header>
 	<Card.Content class="grid min-w-0 gap-3 px-4 text-sm sm:px-5">
 		{#if active}
-			<p role="status" class="text-muted-foreground">{active.message}</p>
+			<JobWorkerMessage job={active} />
 			<Progress max={1} value={active.progress} aria-label="Motion analysis progress" />
 		{/if}
 		{#if runError || latest?.status === 'failed'}

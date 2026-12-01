@@ -14,8 +14,10 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import DatasetPreview from '#lib/components/DatasetPreview.svelte';
+	import JobWorkerMessage from '#lib/components/JobWorkerMessage.svelte';
 	import ModelDetails from '#lib/components/ModelDetails.svelte';
 	import ResourceFormDialog from '#lib/components/ResourceForm.svelte';
+	import WorkerAvailabilityCard from '#lib/components/WorkerAvailabilityCard.svelte';
 	import { modelGroups, resourceStatusClass, type ResourceForm } from '#lib/components/resource-ui.js';
 
 	let { detail, view, refresh, href }: {
@@ -226,6 +228,7 @@
 		{/if}
 	</section>
 {:else}
+	<WorkerAvailabilityCard />
 	<section aria-label="Jobs" class="rounded-xl border bg-card">
 		{#if jobs.length}
 			<ul class="divide-y">
@@ -238,7 +241,7 @@
 								<time datetime={job.created_at}>{date(job.created_at)}</time>
 								{#if job.video_id} · {detail.videos.find((video) => video.id === job.video_id)?.name ?? 'Video'}{/if}
 							</p>
-							{#if job.message}<p class="text-sm text-muted-foreground">{job.message}</p>{/if}
+							<JobWorkerMessage {job} />
 							{#if job.error}<p class="text-sm text-destructive">{job.error}</p>{/if}
 							{#if job.build_id}
 								<a href={href({view: 'datasets', build: job.build_id})} class="w-fit text-sm text-primary underline-offset-4 hover:underline dark:text-sidebar-primary">Open dataset build</a>

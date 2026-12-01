@@ -4,23 +4,25 @@
 	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import Upload from '@lucide/svelte/icons/upload';
 	import AddProjectVideo from './AddProjectVideo.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { media, type Project, type Route, type Video } from '#lib/domain.js';
+	import { media, type Job, type Project, type Route, type Video } from '#lib/domain.js';
 
 	type Props = {
 		projectId: string;
 		projectName: string;
 		projects: Project[];
+		jobs?: Job[];
 		href: (route: Partial<Route>) => string;
 		overview?: Snippet;
 		onVideosChanged: () => Promise<void>;
 	};
 
-	let { projectId, projectName, projects, href, overview, onVideosChanged }: Props = $props();
+	let { projectId, projectName, projects, jobs = [], href, overview, onVideosChanged }: Props = $props();
 	const endpoint = $derived(`/api/projects/${encodeURIComponent(projectId)}/videos`);
 	const addedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 	const statusName = { processing: 'Processing', ready: 'Ready', failed: 'Failed', unknown: 'Unknown' };
@@ -299,6 +301,7 @@
 					{@const details = videoDetails(video)}
 					{@const status = displayStatus(video.status)}
 					{@const date = displayDate(video.created_at)}
+					{@const importJob = video.status === 'processing' ? jobs.find((job) => job.id === video.job_id) : undefined}
 					<Table.Row>
 						<Table.Cell class="px-4 py-3 whitespace-normal wrap-break-word sm:px-5">
 							<div class="flex min-w-0 items-center gap-3">
@@ -319,6 +322,7 @@
 									{:else if details}
 										<p class="mt-1 text-xs text-muted-foreground">{details}</p>
 									{/if}
+									{#if importJob?.status === 'queued'}<JobWorkerMessage job={importJob} class="mt-1 text-xs" />{/if}
 									{#if video.has_motion_analysis || video.has_detection}
 										<div class="mt-2 flex flex-wrap gap-1">
 											{#if video.has_motion_analysis}<Badge variant="outline">Motion analysis</Badge>{/if}

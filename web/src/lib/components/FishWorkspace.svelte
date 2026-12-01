@@ -10,6 +10,7 @@
 	import FishSamTrack from './FishSamTrack.svelte';
 	import FishTimelineReview from './FishTimelineReview.svelte';
 	import FishTrackReview from './FishTrackReview.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 	import { fishError, fishPath, frameBounds, megaFishId, type FishBuildDetail, type FishRange } from './fish-workflow.js';
 	import './fish-workspace.css';
 
@@ -211,7 +212,11 @@
 		{/if}
 		{#if isWorking || job?.error || build.status === 'failed' || build.status === 'cancelled'}
 			<section class="fish-panel grid gap-2" aria-label="Build status">
-				<p role="status">{job?.message || build.message || stageNames[build.status]}</p>
+				{#if job?.message || job?.status === 'queued'}
+					<JobWorkerMessage {job} />
+				{:else}
+					<p role="status">{build.message || stageNames[build.status]}</p>
+				{/if}
 				{#if isWorking && job}<Progress aria-label="Job progress" max={1} value={job.progress} />{/if}
 				{#if job?.error}<p class="text-sm text-destructive">{job.error}</p>{/if}
 			</section>

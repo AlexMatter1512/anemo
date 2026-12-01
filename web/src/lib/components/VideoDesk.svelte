@@ -10,6 +10,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import IndexedVideoPlayer from './IndexedVideoPlayer.svelte';
 	import DetectionTimeline from './DetectionTimeline.svelte';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 	import VideoMotionAnalysis from './VideoMotionAnalysis.svelte';
 	import { resourceStatusClass } from './resource-ui.js';
 
@@ -56,6 +57,7 @@
 	const currentRun = $derived(runs.find((run) => run.id === selectedRunId) ?? runs[0]);
 	const runId = $derived(currentRun?.id);
 	const runJob = $derived((detail.jobs ?? []).find((job) => job.id === runId));
+	const importJob = $derived(detail.jobs.find((job) => job.id === video.job_id));
 	const runStatus = $derived(runJob?.status ?? currentRun?.status);
 	const resultsByFrame = $derived(new Map(results.map((result) => [result.index, result])));
 	const current = $derived(resultsByFrame.get(manifest?.frames[frame]?.index ?? frame));
@@ -173,6 +175,7 @@
 	<Card.Root class="gap-3 p-5">
 		<h2 class="text-base font-semibold">{video.status === 'failed' ? 'Video import failed' : video.status === 'processing' ? 'Preparing your video' : 'Video unavailable'}</h2>
 		{#if video.error}<p role="alert" class="text-sm text-destructive">{video.error}</p>{/if}
+		{#if importJob?.status === 'queued'}<JobWorkerMessage job={importJob} />{/if}
 		<Button href={href({ view: 'jobs', video: '', build: '' })} variant="outline" size="sm" class="w-fit">View jobs</Button>
 	</Card.Root>
 {:else}
@@ -200,7 +203,9 @@
 								{#each runs as run (run.id)}<option value={run.id}>{runLabel(run)}</option>{/each}
 							</select>
 						</label>
-						{#if runStatus === 'running' && runJob}
+						{#if runStatus === 'queued' && runJob}
+							<JobWorkerMessage job={runJob} />
+						{:else if runStatus === 'running' && runJob}
 							<Progress max={1} value={runJob.progress} aria-label="Detector progress" />
 						{/if}
 						{#if runStatus === 'failed' && runJob}<p role="alert" class="text-destructive">{runJob.error || runJob.message}</p>{/if}

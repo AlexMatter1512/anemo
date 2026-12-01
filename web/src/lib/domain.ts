@@ -35,6 +35,10 @@ export type Dataset = {
   frame_count: number;
 };
 export type Label = { id: string; name: string };
+export type WorkerRole = "cpu" | "ml" | "control" | "provider";
+export type WorkerInventory = Record<WorkerRole, number | null> & {
+  busy?: Record<WorkerRole, boolean | null>;
+};
 export type Job = {
   id: string;
   kind: string;
@@ -47,6 +51,7 @@ export type Job = {
   model_id?: string;
   build_id?: string;
   track_id?: string;
+  worker_roles?: WorkerRole[];
 };
 export type Run = {
   id: string;

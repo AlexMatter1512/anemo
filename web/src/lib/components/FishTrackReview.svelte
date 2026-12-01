@@ -6,11 +6,12 @@
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
 	import { modelKey, providerName, type AgentModel } from '#lib/agent-chat.svelte.js';
-	import { api, clock, readable, type Label } from '#lib/domain.js';
+	import { api, clock, readable, type Label, type WorkerRole } from '#lib/domain.js';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { fishError, fishPath, trackPath, type FishBuildDetail, type FishTrack, type SaveFish, type SpeciesDecision, type TrackFrame } from './fish-workflow.js';
+	import JobWorkerMessage from './JobWorkerMessage.svelte';
 
 	type ReviewTrack = FishTrack & {
 		draft_key?: string | null;
@@ -20,6 +21,7 @@
 		identification_candidates?: string[] | null;
 		identification_model_id?: string | null;
 		identification_provider?: AgentModel['provider'] | null;
+		identification_worker_roles?: WorkerRole[];
 	};
 	type CropImage = { frame: number; url: string };
 	type CropDraft = { evidence: string; ids: string[] };
@@ -705,7 +707,13 @@
 									onclick={() => openIdentification(identifiable)}>Identify pending tracks automatically</Button>
 							</div>
 						{/if}
-						{#if track.identification_message}<p class="fish-quiet" role="status">{track.identification_message}</p>{/if}
+						{#if track.identification_status || track.identification_message}
+							<JobWorkerMessage job={{
+								status: track.identification_status ?? '',
+								message: track.identification_message ?? '',
+								worker_roles: track.identification_worker_roles
+							}} />
+						{/if}
 						{#if track.identification_error}<p class="text-sm text-destructive" role="alert">{track.identification_error}</p>{/if}
 						{#if hasProposal(track) && (track.decision === 'pending' || track.classification_origin === 'bioclip_review')}
 							{@const matches = matchesScoredCrops(track)}

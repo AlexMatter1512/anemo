@@ -25,6 +25,9 @@
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { api, ApiError, isActive, jobLabel, projectUrl, readable } from '#lib/domain.js';
 	import type { Detail, Job, Project, Route, Video } from '#lib/domain.js';
+	import { provideWorkerAvailability } from '#lib/worker-availability.svelte.js';
+
+	provideWorkerAvailability();
 
 	let { project, projects, route, onNewProject }: {
 		project: Project; projects: Project[]; route: Route; onNewProject: () => void;
@@ -269,9 +272,9 @@
 				</div>
 			{/if}
 			{#if route.view === 'videos'}
-				<VideoLibrary projectId={project.id} projectName={project.name} {projects} {href} onVideosChanged={refreshAfterVideoChange} />
+				<VideoLibrary projectId={project.id} projectName={project.name} {projects} jobs={detail?.jobs} {href} onVideosChanged={refreshAfterVideoChange} />
 			{:else if route.view === 'overview'}
-				<VideoLibrary projectId={project.id} projectName={project.name} {projects} {href} onVideosChanged={refreshAfterVideoChange}>
+				<VideoLibrary projectId={project.id} projectName={project.name} {projects} jobs={detail?.jobs} {href} onVideosChanged={refreshAfterVideoChange}>
 					{#snippet overview()}
 						<div class="mb-5 grid grid-cols-2 gap-3 @5xl/workspace:grid-cols-4">
 							{#each [
