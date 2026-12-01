@@ -1,6 +1,6 @@
 import { resolve } from '$app/paths';
 import { createContext } from 'svelte';
-import { api, errorText, projectUrl, type Project } from './domain.js';
+import { api, ApiError, errorText, type Project } from './domain.js';
 
 export type AgentModel = {
 	provider: 'openai' | 'gemini';
@@ -14,12 +14,22 @@ export type AgentCitation = {
 	timestamp: number;
 };
 
-type AgentTurn = AgentModel & {
+export type AgentTurn = AgentModel & {
 	id: string;
 	prompt: string;
 	answer: string;
 	citations: AgentCitation[];
 	status: 'running' | 'complete' | 'failed';
+	created_at: string;
+};
+
+export type AgentChatSummary = AgentModel & {
+	id: string;
+	project_id: string;
+	project_name: string;
+	title: string;
+	created_at: string;
+	updated_at: string;
 };
 
 type ModelCatalog = {
@@ -28,14 +38,21 @@ type ModelCatalog = {
 	used_today: number;
 };
 
-type AgentRequest = AgentModel & { prompt: string; request_id: string };
+type AgentRequest = { prompt: string; request_id: string };
+type ChatDetail = { chat: AgentChatSummary; turns: AgentTurn[] };
+type ChatReply = { chat: AgentChatSummary };
 
 export const modelKey = ({ provider, model }: AgentModel) => `${provider}:${model}`;
 export const providerName = { openai: 'OpenAI', gemini: 'Gemini' };
+const chatPath = (id: string) => '/agent/chats/' + encodeURIComponent(id);
+const storedChatKey = 'anemo:agent:current';
 
-export function agentHref(projectId = '') {
+export function agentHref(projectId = '', chatId = '') {
 	const route = `${resolve('/agent')}/`;
-	return projectId ? `${route}?${new URLSearchParams({ project: projectId })}` : route;
+	const query = new URLSearchParams();
+	if (projectId) query.set('project', projectId);
+	if (chatId) query.set('chat', chatId);
+	return query.size ? `${route}?${query}` : route;
 }
 
 export function frameHref(citation: AgentCitation, projectId: string) {
@@ -48,25 +65,45 @@ export function frameHref(citation: AgentCitation, projectId: string) {
 }
 
 class Conversation {
+	projectId = $state('');
+	modelId = $state('');
+	summary = $state.raw<AgentChatSummary>();
 	turns = $state.raw<AgentTurn[]>([]);
 	draft = $state('');
 	loading = $state(false);
 	sending = $state(false);
-	loaded = $state(false);
+	loaded = $state(true);
 	historyError = $state('');
 	sendError = $state('');
-	#path: string;
-	#pending?: AgentRequest;
+	modelSaving = $state(false);
+	modelSaveError = $state('');
+	#pending?: AgentRequest & { modelId: string };
+	#onSummary: (summary: AgentChatSummary) => void;
 
-	constructor(projectId: string) {
-		this.#path = `${projectUrl(projectId)}/agent`;
+	constructor(projectId: string, modelId: string, onSummary: (summary: AgentChatSummary) => void) {
+		this.projectId = projectId;
+		this.modelId = modelId;
+		this.#onSummary = onSummary;
+	}
+
+	applySummary(summary: AgentChatSummary, expectedId?: string) {
+		if (!summary.id || (expectedId !== undefined && summary.id !== expectedId)
+			|| (this.projectId && summary.project_id !== this.projectId)) {
+			throw new Error('The saved conversation did not match the requested chat.');
+		}
+		this.summary = summary;
+		this.projectId = summary.project_id;
+		this.modelId = modelKey(summary);
+		this.#onSummary(summary);
 	}
 
 	async load(background = false) {
-		if (this.loading || this.sending) return;
+		const id = this.summary?.id;
+		if (!id || this.loading || this.sending || this.modelSaving) return;
 		this.loading = true;
 		try {
-			const { turns } = await api<{ turns: AgentTurn[] }>(this.#path, 'GET', undefined, AbortSignal.timeout(10_000));
+			const { chat, turns } = await api<ChatDetail>(chatPath(id), 'GET', undefined, AbortSignal.timeout(10_000));
+			this.applySummary(chat, id);
 			this.turns = turns;
 			this.historyError = '';
 			this.loaded = true;
@@ -77,57 +114,164 @@ class Conversation {
 		}
 	}
 
-	async send(model: AgentModel) {
-		const prompt = this.draft.trim();
-		if (!prompt || this.sending || this.loading) return;
-		this.sending = true;
-		this.sendError = '';
-		const request = this.#pending?.prompt === prompt && modelKey(this.#pending) === modelKey(model)
+	pendingRequest(prompt: string): AgentRequest {
+		const pending = this.#pending?.prompt === prompt && this.#pending.modelId === this.modelId
 			? this.#pending
-			: { ...model, prompt, request_id: crypto.randomUUID() };
-		this.#pending = request;
-		try {
-			const { turn } = await api<{ turn: AgentTurn }>(this.#path, 'POST', request);
-			const position = this.turns.findIndex(({ id }) => id === turn.id);
-			this.turns = position < 0
-				? [...this.turns, turn]
-				: this.turns.map((entry) => entry.id === turn.id ? turn : entry);
-			if (this.draft.trim() === prompt) this.draft = '';
-			this.#pending = undefined;
-		} catch (error) {
-			this.sendError = errorText(error);
-		} finally {
-			this.sending = false;
-		}
-		if (this.sendError) void this.load(true);
+			: { modelId: this.modelId, prompt, request_id: crypto.randomUUID() };
+		this.#pending = pending;
+		return { prompt: pending.prompt, request_id: pending.request_id };
+	}
+
+	finishTurn(turn: AgentTurn, request: AgentRequest) {
+		if (turn.id !== request.request_id) throw new Error('The agent returned a different request.');
+		this.turns = this.turns.some(({ id }) => id === turn.id)
+			? this.turns.map((entry) => entry.id === turn.id ? turn : entry)
+			: [...this.turns, turn];
+		if (this.draft.trim() === request.prompt) this.draft = '';
+		this.#pending = undefined;
+	}
+}
+
+function storedChat() {
+	try {
+		return sessionStorage.getItem(storedChatKey) ?? '';
+	} catch {
+		return '';
+	}
+}
+
+function rememberChat(id: string) {
+	try {
+		if (id) sessionStorage.setItem(storedChatKey, id);
+		else sessionStorage.removeItem(storedChatKey);
+	} catch {
+		// Chat state remains available in the active app session.
 	}
 }
 
 export class AgentChat {
-	projectId = $state('');
-	modelId = $state('');
 	projects = $state.raw<Project[]>([]);
 	models = $state.raw<AgentModel[]>([]);
+	chats = $state.raw<AgentChatSummary[]>([]);
 	dailyLimit = $state(0);
 	usedToday = $state(0);
 	loading = $state(false);
 	loaded = $state(false);
 	projectError = $state('');
 	modelError = $state('');
+	chatsError = $state('');
+	opening = $state(false);
+	openError = $state('');
+	active = $state.raw(new Conversation('', '', (summary) => this.#record(summary)));
 	#conversations = new Map<string, Conversation>();
+	#selection = 0;
+	#catalogRequest?: Promise<void>;
+	#loadRequest?: Promise<void>;
 
-	conversation(projectId: string) {
-		let conversation = this.#conversations.get(projectId);
-		if (!conversation) {
-			conversation = new Conversation(projectId);
-			this.#conversations.set(projectId, conversation);
-		}
-		return conversation;
+	get projectId() { return this.active.projectId; }
+	get modelId() { return this.active.modelId; }
+	get current() { return this.active.summary; }
+	get currentChatId() { return this.current?.id ?? ''; }
+	get modelSaving() { return this.active.modelSaving; }
+	get modelSaveError() { return this.active.modelSaveError; }
+
+	#record(summary: AgentChatSummary) {
+		this.chats = [...this.chats.filter(({ id }) => id !== summary.id), summary].sort(
+			(a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id),
+		);
 	}
 
-	async refreshCatalog() {
-		if (this.loading) return;
+	#modelOrDefault(modelId: string) {
+		if (this.models.some((model) => modelKey(model) === modelId)) return modelId;
+		return this.models[0] ? modelKey(this.models[0]) : '';
+	}
+
+	startNew(projectId = this.projectId) {
+		this.#selection += 1;
+		this.active = new Conversation(projectId, this.#modelOrDefault(this.modelId), (summary) => this.#record(summary));
+		this.opening = false;
+		this.openError = '';
+		rememberChat('');
+	}
+
+	async open(id: string) {
+		if (!id) return false;
+		if (this.currentChatId === id && !this.opening) return true;
+		const selection = ++this.#selection;
+		this.opening = true;
+		this.openError = '';
+		try {
+			let conversation = this.#conversations.get(id);
+			if (conversation) {
+				void conversation.load(true);
+			} else {
+				const { chat, turns } = await api<ChatDetail>(chatPath(id), 'GET', undefined, AbortSignal.timeout(10_000));
+				if (selection !== this.#selection) return false;
+				conversation = new Conversation('', '', (summary) => this.#record(summary));
+				conversation.applySummary(chat, id);
+				conversation.turns = turns;
+				this.#conversations.set(id, conversation);
+			}
+			this.active = conversation;
+			rememberChat(id);
+			return true;
+		} catch (error) {
+			if (selection === this.#selection) {
+				this.openError = errorText(error);
+				if (storedChat() === id && error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+					rememberChat('');
+				}
+			}
+			return false;
+		} finally {
+			if (selection === this.#selection) this.opening = false;
+		}
+	}
+
+	resume() {
+		if (storedChat()) void this.load();
+	}
+
+	load() {
+		if (this.#loadRequest) return this.#loadRequest;
+		if (this.loaded && !this.projectError && !this.modelError && !this.chatsError) return Promise.resolve();
+		this.#loadRequest = this.#load().finally(() => { this.#loadRequest = undefined; });
+		return this.#loadRequest;
+	}
+
+	async #load() {
+		const resumeId = this.#selection === 0 ? storedChat() : '';
 		this.loading = true;
+		try {
+			await Promise.all([this.refreshCatalog(), this.#refreshChats()]);
+			if (resumeId && this.#selection === 0) await this.open(resumeId);
+			this.loaded = true;
+		} finally {
+			this.loading = false;
+		}
+	}
+
+	async #refreshChats() {
+		try {
+			const { chats } = await api<{ chats: AgentChatSummary[] }>('/agent/chats', 'GET', undefined, AbortSignal.timeout(10_000));
+			this.chats = chats;
+			for (const { summary } of this.#conversations.values()) {
+				if (!summary) continue;
+				const updated = chats.find(({ id }) => id === summary.id);
+				if (!updated || Date.parse(summary.updated_at) > Date.parse(updated.updated_at)) this.#record(summary);
+			}
+			this.chatsError = '';
+		} catch (error) {
+			this.chatsError = errorText(error);
+		}
+	}
+
+	refreshCatalog() {
+		this.#catalogRequest ??= this.#refreshCatalog().finally(() => { this.#catalogRequest = undefined; });
+		return this.#catalogRequest;
+	}
+
+	async #refreshCatalog() {
 		const [projects, catalog] = await Promise.allSettled([
 			api<Project[]>('/projects', 'GET', undefined, AbortSignal.timeout(10_000)),
 			api<ModelCatalog>('/agent/models', 'GET', undefined, AbortSignal.timeout(10_000))
@@ -142,15 +286,67 @@ export class AgentChat {
 			this.models = catalog.value.models;
 			this.dailyLimit = catalog.value.daily_limit;
 			this.usedToday = catalog.value.used_today;
-			if (!this.models.some((model) => modelKey(model) === this.modelId)) {
-				this.modelId = this.models[0] ? modelKey(this.models[0]) : '';
+			if (!this.current && !this.active.sending) {
+				this.active.modelId = this.#modelOrDefault(this.modelId);
 			}
 			this.modelError = '';
 		} else {
 			this.modelError = errorText(catalog.reason);
 		}
-		this.loaded = true;
-		this.loading = false;
+	}
+
+	async changeModel(modelId: string) {
+		const conversation = this.active;
+		const model = this.models.find((entry) => modelKey(entry) === modelId);
+		if (!model || conversation.sending || conversation.modelSaving || conversation.loading) return false;
+		if (modelId === conversation.modelId) return true;
+		conversation.modelSaveError = '';
+		const id = conversation.summary?.id;
+		if (!id) {
+			conversation.modelId = modelId;
+			return true;
+		}
+		conversation.modelSaving = true;
+		try {
+			const { chat } = await api<ChatReply>(chatPath(id), 'PATCH', model);
+			conversation.applySummary(chat, id);
+			return true;
+		} catch (error) {
+			conversation.modelSaveError = errorText(error);
+			return false;
+		} finally {
+			conversation.modelSaving = false;
+		}
+	}
+
+	async send() {
+		const conversation = this.active;
+		const prompt = conversation.draft.trim();
+		const model = this.models.find((entry) => modelKey(entry) === conversation.modelId);
+		if (!prompt || !model || !conversation.projectId || conversation.sending || conversation.loading
+			|| conversation.modelSaving || this.opening) return;
+		conversation.sending = true;
+		conversation.sendError = '';
+		try {
+			let id = conversation.summary?.id;
+			if (!id) {
+				const { chat } = await api<ChatReply>('/agent/chats', 'POST', { project_id: conversation.projectId, ...model });
+				conversation.applySummary(chat);
+				id = chat.id;
+				this.#conversations.set(id, conversation);
+				if (this.active === conversation) rememberChat(id);
+			}
+			const request = conversation.pendingRequest(prompt);
+			const { chat, turn } = await api<ChatReply & { turn: AgentTurn }>(chatPath(id) + '/turns', 'POST', request);
+			conversation.applySummary(chat, id);
+			conversation.finishTurn(turn, request);
+		} catch (error) {
+			conversation.sendError = errorText(error);
+		} finally {
+			conversation.sending = false;
+		}
+		if (conversation.sendError) void conversation.load(true);
+		void this.refreshCatalog();
 	}
 }
 

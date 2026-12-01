@@ -15,10 +15,17 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-class AgentRequest(BaseModel):
-    request_id: UUID
+class ChatModel(BaseModel):
     provider: Literal["openai", "gemini"]
     model: Annotated[str, StringConstraints(pattern=f"^{agent_configuration.MODEL_ID.pattern}$")]
+
+
+class ChatCreate(ChatModel):
+    project_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,140}$")]
+
+
+class AgentRequest(BaseModel):
+    request_id: UUID
     prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
     @field_validator("prompt")
@@ -34,28 +41,46 @@ def models(request: Request) -> dict:
     return agent_repository.choices(request.state.user.id)
 
 
-@router.get("/api/projects/{project_id}/agent")
-def history(request: Request, project_id: str) -> dict:
-    return {"turns": agent_repository.history(request.state.user.id, project_id)}
+@router.get("/api/agent/chats")
+def chats(request: Request) -> dict:
+    return {"chats": agent_repository.list_chats(request.state.user.id)}
 
 
-@router.post("/api/projects/{project_id}/agent")
-def send(request: Request, project_id: str, body: AgentRequest) -> dict:
+@router.post("/api/agent/chats", status_code=201)
+def create_chat(request: Request, body: ChatCreate) -> dict:
+    return {"chat": agent_repository.create_chat(request.state.user.id, body.project_id, body.provider, body.model)}
+
+
+@router.get("/api/agent/chats/{chat_id}")
+def history(request: Request, chat_id: str) -> dict:
+    chat, turns = agent_repository.history(request.state.user.id, chat_id)
+    return {"chat": chat, "turns": turns}
+
+
+@router.patch("/api/agent/chats/{chat_id}")
+def set_model(request: Request, chat_id: str, body: ChatModel) -> dict:
+    return {"chat": agent_repository.change_model(request.state.user.id, chat_id, body.provider, body.model)}
+
+
+@router.post("/api/agent/chats/{chat_id}/turns")
+def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
     user_id = request.state.user.id
-    turn, reservation = agent_repository.begin(user_id, project_id, str(body.request_id),
-                                               body.provider, body.model, body.prompt)
+    turn, chat, reservation = agent_repository.begin(user_id, chat_id, str(body.request_id), body.prompt)
     if reservation is None:
-        return {"turn": turn}
-    (key, system_prompt), project_name, recent = reservation
+        return {"turn": turn, "chat": chat}
+    (key, system_prompt), recent = reservation
+    status = "complete"
     try:
         answer, citations = agent_chat.respond(
-            project_id=project_id, project_name=project_name, provider=body.provider, model=body.model,
+            project_id=chat["project_id"], project_name=chat["project_name"],
+            provider=turn["provider"], model=turn["model"],
             key=key, system_prompt=system_prompt, recent=recent, prompt=body.prompt, turn_id=turn["id"],
         )
     except agent_chat.ProviderProblem as error:
-        return {"turn": agent_repository.finish(user_id, turn["id"], "failed", str(error), [])}
+        status, answer, citations = "failed", str(error), []
     except Exception as error:
-        logger.error("Agent request failed user_id=%s project_id=%s turn_id=%s error_type=%s",
-                     user_id, project_id, turn["id"], type(error).__name__)
-        return {"turn": agent_repository.finish(user_id, turn["id"], "failed", "The agent request failed. Try again.", [])}
-    return {"turn": agent_repository.finish(user_id, turn["id"], "complete", answer, citations)}
+        logger.error("Agent request failed user_id=%s chat_id=%s turn_id=%s error_type=%s",
+                     user_id, chat_id, turn["id"], type(error).__name__)
+        status, answer, citations = "failed", "The agent request failed. Try again.", []
+    turn, chat = agent_repository.finish(user_id, chat_id, turn["id"], status, answer, citations)
+    return {"turn": turn, "chat": chat}
