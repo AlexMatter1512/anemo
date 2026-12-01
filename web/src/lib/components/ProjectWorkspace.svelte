@@ -11,6 +11,7 @@
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 	import Menu from '@lucide/svelte/icons/menu';
+	import MessageCircle from '@lucide/svelte/icons/message-circle';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Sun from '@lucide/svelte/icons/sun';
@@ -24,6 +25,7 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { agentHref } from '#lib/agent-chat.svelte.js';
 	import { api, ApiError, isActive, jobLabel, projectUrl, readable } from '#lib/domain.js';
 	import type { Detail, Job, Project, Route, Video } from '#lib/domain.js';
 
@@ -173,6 +175,15 @@
 				{#if view === 'jobs' && activeJobs}<i class="ml-auto size-1.5 rounded-full bg-sidebar-primary" aria-label="Active jobs"></i>{/if}
 			</Button>
 		{/each}
+		<Button
+			href={agentHref(project.id)}
+			variant="ghost"
+			class="h-10 w-full justify-start gap-2.5 px-3 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent"
+			onclick={() => (mobileNavigation = false)}
+		>
+			<MessageCircle aria-hidden="true" />
+			Agent
+		</Button>
 	</nav>
 {/snippet}
 
