@@ -99,7 +99,11 @@ async def _dispatch_job(client: Client, job: DictRow) -> None:
         log.error("Invalid job parameters job_id=%s generation=%s kind=%s", job_id, generation, kind)
         return
 
-    spec = {"id": job_id, "generation": generation, "kind": kind, "params": params, "steps": JOB_STEPS[kind]}
+    steps = JOB_STEPS[kind]
+    settings = params.get("settings") if isinstance(params, dict) else None
+    if kind in {"fish_identify", "fish_identify_track"} and isinstance(settings, dict) and settings.get("identification_provider"):
+        steps = ["fish_identify_provider"]
+    spec = {"id": job_id, "generation": generation, "kind": kind, "params": params, "steps": steps}
     outcome = "started"
     try:
         await client.start_workflow(

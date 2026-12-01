@@ -11,6 +11,7 @@ from shared import VideoProbeResult
 CONTROL = "studio-control"
 CPU = "studio-cpu"
 ML = "studio-ml"
+PROVIDER = "studio-provider"
 
 STEP_QUEUES = {
     "import": CPU,
@@ -21,6 +22,7 @@ STEP_QUEUES = {
     "fish_search": ML,
     "fish_identify": ML,
     "fish_identify_track": ML,
+    "fish_identify_provider": PROVIDER,
     "fish_sam": ML,
     "track": ML,
     "train": ML,
@@ -70,7 +72,7 @@ class StudioJob:
                 if queue is None:
                     raise ApplicationError(f"Unknown compute step: {step}", non_retryable=True)
                 result = await workflow.execute_activity(
-                    "compute",
+                    "identify_with_provider" if step == "fish_identify_provider" else "compute",
                     {**spec, "step": step, "previous": result["key"] if result else None},
                     task_queue=queue,
                     start_to_close_timeout=timedelta(days=3),

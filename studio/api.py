@@ -13,6 +13,7 @@ import agent_configuration
 import agent_repository
 import auth_repository
 import job_repository
+from species_provider import initialize_species_provider, provider_worker_loop
 from auth_http import AuthGate, retire_service_worker, router as auth_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
@@ -51,14 +52,19 @@ async def lifespan(_app: FastAPI):
         logging.getLogger(__name__).info("Studio first-admin setup token: %s", setup_token)
     await asyncio.to_thread(job_repository.initialize_job_ownership)
     await asyncio.to_thread(agent_configuration.initialize_agent_configuration)
+    await asyncio.to_thread(initialize_species_provider)
     await asyncio.to_thread(agent_repository.initialize_agent_history)
     dispatcher = asyncio.create_task(dispatch_loop(), name="job-dispatch")
+    provider_worker = asyncio.create_task(provider_worker_loop(), name="species-provider")
     try:
         yield
     finally:
         dispatcher.cancel()
+        provider_worker.cancel()
         with suppress(asyncio.CancelledError):
             await dispatcher
+        with suppress(asyncio.CancelledError):
+            await provider_worker
 
 
 app = FastAPI(title="Anemo Studio", lifespan=lifespan)

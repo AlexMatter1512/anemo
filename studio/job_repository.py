@@ -6,7 +6,7 @@ import logging
 from anemo_domain import fish_builder, fish_identification
 from psycopg.rows import DictRow
 
-from project_repository import database
+from project_repository import ProjectProblem, database
 
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ def cancel_job(job_id: str) -> DictRow | None:
     return cancelled
 
 
-def retry_job(job_id: str) -> DictRow | None:
+def retry_job(job_id: str, *, user_id: str | None = None) -> DictRow | None:
     with database(write=True) as db:
         job = db.execute("SELECT * FROM jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
         if job is None:
@@ -77,7 +77,10 @@ def retry_job(job_id: str) -> DictRow | None:
             raise JobConflict("Only failed or cancelled jobs can be retried.")
         if job["kind"] not in SUPPORTED_JOB_KINDS:
             raise JobConflict("Retry is not available for this job type.")
-
+        if job["kind"] in {"fish_identify", "fish_identify_track"}:
+            settings = json.loads(job["params"]).get("settings", {})
+            if settings.get("identification_provider") and job["user_id"] != user_id:
+                raise ProjectProblem(403, "Only the user who requested provider identification can retry it.")
         if job["kind"] == "video_motion":
             params = json.loads(job["params"])
             current = db.execute(

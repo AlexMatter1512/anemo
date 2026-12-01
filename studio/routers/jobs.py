@@ -2,7 +2,7 @@ import logging
 from collections.abc import Callable
 
 import psycopg
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from psycopg.rows import DictRow
 
 import job_repository
@@ -37,5 +37,5 @@ def cancel_job(job_id: str) -> dict:
 
 
 @router.post("/api/jobs/{job_id}/retry")
-def retry_job(job_id: str) -> dict:
-    return _job_response(job_id, "retry", job_repository.retry_job)
+def retry_job(job_id: str, request: Request) -> dict:
+    return _job_response(job_id, "retry", lambda id: job_repository.retry_job(id, user_id=request.state.user.id))

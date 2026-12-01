@@ -1,4 +1,4 @@
-"""Independent BioCLIP jobs and explicit approval of their track-level evidence."""
+"""Independent species identification jobs and approval of track-level evidence."""
 
 import hashlib
 import json
@@ -49,7 +49,7 @@ def invalidate(db, bid, data, decisions, selections):
             selections[tid] = []
 
 
-def start(db, bid, revision, selections, model_id=MODEL_ID, *, user_id, **options):
+def start(db, bid, revision, selections, model_id=MODEL_ID, *, user_id, provider=None, **options):
     from . import fish_builder as builder
 
     build = builder.require_review(db, bid, revision, "crop_review")
@@ -65,6 +65,8 @@ def start(db, bid, revision, selections, model_id=MODEL_ID, *, user_id, **option
         "identification_model_id": model_id,
         "species_candidates": options.get("species_candidates", json.loads(build["settings"]).get("species_candidates")),
     }
+    if provider:
+        settings["identification_provider"] = provider
     prepared = []
     for tid, ids in selections.items():
         track = tracks.get(tid)
@@ -88,7 +90,7 @@ def start(db, bid, revision, selections, model_id=MODEL_ID, *, user_id, **option
     for tid, ids, crops, fingerprint in prepared:
         if tid in current:
             remove(db, bid, tid, current[tid])
-        key = f"inputs/{s.uid()}/bioclip-track.json"
+        key = f"inputs/{s.uid()}/species-track.json" if provider else f"inputs/{s.uid()}/bioclip-track.json"
         s.write_json(key, {"id": tid, "selected": ids, "candidates": crops})
         params = {"build_id": bid, "track_id": tid, "track_key": key, "crop_ids": ids,
                   "media": video["media_key"], "settings": settings}
@@ -133,7 +135,7 @@ def current_job(db, job):
 def approve(db, bid, tid, species, decisions):
     row = jobs(db, bid).get(tid)
     if not row or not current_job(db, row) or not result(row).get("top"):
-        raise s.Problem(409, "Run BioCLIP on this track's current crops before approving a proposal.")
+        raise s.Problem(409, "Identify this track's current crops before approving a proposal.")
     decisions[tid] = {"decision": "accepted", "source": "human", "species": species, "identification_job_id": row["id"]}
 
 

@@ -77,9 +77,12 @@ def initialize_agent_history() -> None:
 
 def used_today(db, user_id: str) -> int:
     return db.execute(
-        """SELECT count(*) AS used FROM studio_agent_turns
-           WHERE user_id = %s AND created_at >= date_trunc('day', statement_timestamp(), 'UTC')""",
-        (user_id,),
+        """SELECT
+            (SELECT count(*) FROM studio_agent_turns
+             WHERE user_id = %s AND created_at >= date_trunc('day', statement_timestamp(), 'UTC'))
+          + (SELECT count(*) FROM studio_agent_species_calls
+             WHERE user_id = %s AND created_at >= date_trunc('day', statement_timestamp(), 'UTC')) AS used""",
+        (user_id, user_id),
     ).fetchone()["used"]
 
 
