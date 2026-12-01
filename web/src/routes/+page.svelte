@@ -119,7 +119,7 @@
 				Anemo Studio
 			</a>
 			<div class="flex items-center gap-2">
-				<Button href="/auth/account" rel="external" variant="outline" size="sm">Account</Button>
+				<Button href="/settings" rel="external" variant="outline" size="sm">Settings</Button>
 				<Button variant="outline" size="sm" onclick={toggleMode}>
 					<span class="dark:hidden">Dark mode</span>
 					<span class="hidden dark:inline">Light mode</span>

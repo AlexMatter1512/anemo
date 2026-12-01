@@ -74,12 +74,6 @@ STYLE = """
     }
     .hint { margin-top: .25rem; font-size: .85rem; }
     form[hidden] { display: none; }
-    .invitation {
-        margin-top: 1.25rem;
-        padding-top: 1rem;
-        border-top: 1px solid var(--border);
-    }
-    .invitation h2 { margin: 0; font-size: 1.125rem; }
     .invitation-fields { display: grid; gap: .75rem; margin-top: 1rem; }
     button {
         min-height: 2.75rem;
@@ -235,18 +229,28 @@ def login_page(error: str = "", *, status_code: int = 200, next_path: str = "/")
     )
 
 
-def account_page(
-    username: str,
-    *,
-    can_invite: bool = False,
-    invite_url: str = "",
-    invite_token: str = "",
-) -> HTMLResponse:
-    invitation = ""
-    if can_invite:
-        fields = ""
-        if invite_url and invite_token:
-            fields = f"""<div class="invitation-fields">
+def settings_page(username: str, *, can_manage_team: bool) -> HTMLResponse:
+    pages = ""
+    if can_manage_team:
+        pages = """<nav aria-label="Settings pages">
+    <ul><li><a href="/settings/team">Team</a></li></ul>
+</nav>"""
+
+    return _page(
+        "Settings",
+        f"You are signed in as {username}.",
+        f"""{pages}
+<form method="post" action="/auth/logout">
+    <button type="submit">Sign out</button>
+</form>
+<p><a href="/">Back to projects</a></p>""",
+    )
+
+
+def team_settings_page(*, invite_url: str = "", invite_token: str = "") -> HTMLResponse:
+    fields = ""
+    if invite_url and invite_token:
+        fields = f"""<div class="invitation-fields">
     <div>
         <label for="invite-link">Invite link</label>
         <input id="invite-link" type="url" value="{escape(invite_url, quote=True)}" readonly>
@@ -256,21 +260,13 @@ def account_page(
         <input id="invite-token" value="{escape(invite_token, quote=True)}" readonly>
     </div>
 </div>"""
-        invitation = f"""<section class="invitation" aria-labelledby="invitation-heading">
-    <h2 id="invitation-heading">Invite someone</h2>
-    <p>Each invitation expires after 24 hours and creates one account.</p>
-    <form method="post" action="/auth/invitations">
-        <button type="submit">Create invitation</button>
-    </form>
-    {fields}
-</section>"""
 
     return _page(
-        "Your account",
-        f"You are signed in as {username}.",
-        f"""{invitation}
-<form method="post" action="/auth/logout">
-    <button type="submit">Sign out</button>
+        "Team",
+        "Each invitation expires after 24 hours and creates one account.",
+        f"""<form method="post" action="/auth/invitations">
+    <button type="submit">Create invitation</button>
 </form>
-<p><a href="/">Back to projects</a></p>""",
+{fields}
+<p><a href="/settings">Back to settings</a></p>""",
     )

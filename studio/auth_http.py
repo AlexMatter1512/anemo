@@ -21,6 +21,7 @@ import auth_pages
 import auth_repository as accounts
 
 router = APIRouter(prefix="/auth", include_in_schema=False)
+settings_router = APIRouter(prefix="/settings", include_in_schema=False)
 signup_router = APIRouter(include_in_schema=False)
 log = logging.getLogger(__name__)
 
@@ -147,7 +148,9 @@ class AuthGate:
         path = scope["path"]
         method = scope["method"]
         origin = _origin(request)
-        auth_path = path.startswith("/auth/") or path in (SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH)
+        auth_path = path.startswith(("/auth/", "/settings/")) or path in (
+            "/settings", SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH,
+        )
 
         async def send_private(message):
             if message["type"] == "http.response.start":
@@ -272,9 +275,21 @@ async def login(request: Request):
 
 
 @router.get("/account")
-async def account(request: Request):
+async def account_redirect():
+    return _redirect("/settings")
+
+
+@settings_router.get("")
+async def settings(request: Request):
     user = request.state.user
-    return auth_pages.account_page(user.username, can_invite=user.role == "admin")
+    return auth_pages.settings_page(user.username, can_manage_team=user.role == "admin")
+
+
+@settings_router.get("/team")
+async def team_settings(request: Request):
+    if request.state.user.role != "admin":
+        raise HTTPException(403, "Only the administrator can manage the team.")
+    return auth_pages.team_settings_page()
 
 
 @router.post("/invitations")
@@ -284,8 +299,8 @@ async def issue_invitation(request: Request):
         token = await run_in_threadpool(accounts.issue_invitation, user.id)
     except accounts.AuthProblem as error:
         raise HTTPException(error.status, str(error)) from None
-    return auth_pages.account_page(
-        user.username, can_invite=True, invite_url=f"{_origin(request)}{SIGNUP_PATH}#{token}", invite_token=token,
+    return auth_pages.team_settings_page(
+        invite_url=f"{_origin(request)}{SIGNUP_PATH}#{token}", invite_token=token,
     )
 
 
