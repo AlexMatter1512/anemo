@@ -17,7 +17,7 @@ MAX_MODELS = 32
 MAX_MODEL_LENGTH = 120
 MAX_PROMPT_LENGTH = 8000
 MAX_KEY_LENGTH = 2048
-MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9/.:_-]{0,119}")
+MODEL_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9/.:_-]{{0,{MAX_MODEL_LENGTH - 1}}}")
 API_KEY = re.compile(r"[!-~]{1,2048}")
 ENCRYPTION_KEY_ENV = "STUDIO_AGENT_ENCRYPTION_KEY"
 
@@ -102,25 +102,53 @@ def save_system_prompt(actor_id: str, prompt: str) -> None:
     log.info("Agent prompt saved user_id=%s", actor_id)
 
 
-def save_provider(actor_id: str, provider: str, models: str, api_key: str) -> None:
-    if provider not in PROVIDERS:
-        raise Problem(422, "Choose OpenAI or Gemini.")
-    model_ids = sorted({line.strip() for line in models.splitlines() if line.strip()})
-    if len(model_ids) > MAX_MODELS or any(not MODEL_ID.fullmatch(model) for model in model_ids):
-        raise Problem(
-            422, f"Enter up to {MAX_MODELS} model IDs, one per line. Each must start with a letter or digit "
-            f"and have at most {MAX_MODEL_LENGTH} letters, digits, or / . : _ - characters.",
-        )
+def prepare_provider_key(api_key: str) -> tuple[str, bytes]:
     api_key = api_key.strip()
-    if api_key and not API_KEY.fullmatch(api_key):
+    if not API_KEY.fullmatch(api_key):
         raise Problem(422, "Enter a valid API key without spaces.")
-    encrypted_key = _cipher().encrypt(api_key.encode("ascii")) if api_key else None
+    return api_key, _cipher().encrypt(api_key.encode("ascii"))
+
+
+def _decrypt_provider_key(encrypted_key: bytes) -> str:
+    try:
+        return _cipher().decrypt(encrypted_key).decode("ascii")
+    except (InvalidToken, UnicodeDecodeError):
+        raise Problem(503, "The saved API key cannot be decrypted. Replace it in Agent providers.") from None
+
+
+def provider_key(db, provider: str) -> str:
+    row = db.execute("""
+        SELECT encrypted_api_key FROM studio_agent_providers
+        WHERE provider = %s AND encrypted_api_key IS NOT NULL
+    """, (provider,)).fetchone()
+    if row is None:
+        raise Problem(409, "Save an API key to list available models.")
+    return _decrypt_provider_key(row["encrypted_api_key"])
+
+
+def save_provider_key(actor_id: str, provider: str, encrypted_key: bytes) -> None:
     with database(write=True) as db:
         db.execute("""
             INSERT INTO studio_agent_providers (provider, encrypted_api_key) VALUES (%s, %s)
-            ON CONFLICT (provider) DO UPDATE
-            SET encrypted_api_key = COALESCE(EXCLUDED.encrypted_api_key, studio_agent_providers.encrypted_api_key)
+            ON CONFLICT (provider) DO UPDATE SET encrypted_api_key = EXCLUDED.encrypted_api_key
         """, (provider, encrypted_key))
+    log.info("Agent provider key saved user_id=%s provider=%s", actor_id, provider)
+
+
+def saved_provider_models(db, provider: str) -> set[str]:
+    rows = db.execute("SELECT model FROM studio_agent_models WHERE provider = %s", (provider,)).fetchall()
+    return {row["model"] for row in rows}
+
+
+def save_provider_models(
+    actor_id: str, provider: str, models: set[str], *, previous: set[str], verified_key: str | None,
+) -> None:
+    model_ids = sorted(models)
+    with database(write=True) as db:
+        if saved_provider_models(db, provider) != previous:
+            raise Problem(409, "The selected models changed. Reload Agent providers and try again.")
+        if verified_key is not None and provider_key(db, provider) != verified_key:
+            raise Problem(409, "The provider key changed. Refresh the model list and try again.")
         db.execute("""
             DELETE FROM studio_agent_models WHERE provider = %s AND NOT (model = ANY(%s::text[]))
         """, (provider, model_ids))
@@ -128,7 +156,7 @@ def save_provider(actor_id: str, provider: str, models: str, api_key: str) -> No
             INSERT INTO studio_agent_models (provider, model)
             SELECT %s, unnest(%s::text[]) ON CONFLICT DO NOTHING
         """, (provider, model_ids))
-    log.info("Agent provider saved user_id=%s provider=%s models=%d", actor_id, provider, len(model_ids))
+    log.info("Agent provider models saved user_id=%s provider=%s models=%d", actor_id, provider, len(model_ids))
 
 
 def remove_provider_key(actor_id: str, provider: str) -> None:
@@ -193,8 +221,4 @@ def model_credentials(db, user_id: str, provider: str, model: str) -> tuple[str,
     """, (user_id, provider, model)).fetchone()
     if row is None:
         raise Problem(403, "That model is not enabled for your account.")
-    try:
-        api_key = _cipher().decrypt(row["encrypted_api_key"]).decode("ascii")
-    except (InvalidToken, UnicodeDecodeError):
-        raise Problem(503, "The saved API key cannot be decrypted. Ask the administrator to replace it.") from None
-    return api_key, system_prompt(db)
+    return _decrypt_provider_key(row["encrypted_api_key"]), system_prompt(db)
