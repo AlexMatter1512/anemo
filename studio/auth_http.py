@@ -12,7 +12,7 @@ import psycopg
 from anyio import CapacityLimiter
 from anyio.to_thread import run_sync
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -146,16 +146,23 @@ class AuthGate:
         request = Request(scope)
         path = scope["path"]
         method = scope["method"]
+        origin = _origin(request)
+        auth_path = path.startswith("/auth/") or path in (SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH)
 
         async def send_private(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["Cache-Control"] = "private, no-store"
-                if path.startswith("/auth/") or path in (SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH):
+                if auth_path:
                     # Preserve Origin on same-origin form submissions for the check below.
                     headers["Referrer-Policy"] = "same-origin"
                     headers["Content-Security-Policy"] = SIGNUP_CSP if path == SIGNUP_PATH else AUTH_CSP
             await send(message)
+
+        if auth_path and not origin.startswith("https://") and _secure_cookie(request):
+            await PlainTextResponse("Use HTTPS to sign in to Anemo Studio.", status_code=403)(
+                scope, receive, send_private)
+            return
 
         try:
             if (method, path) not in PUBLIC_REQUESTS:
@@ -172,7 +179,7 @@ class AuthGate:
                 scope, receive, send_private)
             return
 
-        if method not in READ_METHODS and request.headers.get("origin") != _origin(request):
+        if method not in READ_METHODS and request.headers.get("origin") != origin:
             await JSONResponse({"detail": "A same-origin request is required."}, status_code=403)(
                 scope, receive, send_private)
             return
