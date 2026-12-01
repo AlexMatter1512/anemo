@@ -29,7 +29,7 @@ export class AgentSidebarState {
 		const changed = this.#chat.projectId !== projectId;
 		if (!changed && this.#requestedChat === chatId) return;
 		if (changed) {
-			this.open = Boolean(projectId);
+			this.open = Boolean(projectId && chatId);
 			this.#trigger = undefined;
 		} else if (projectId && chatId) {
 			this.open = true;

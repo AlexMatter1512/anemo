@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from anemo_domain import azure_storage
 from cpu.media import Progress
 
-from .assets import builtin_checkpoint
+from .checkpoint_cache import stage_checkpoint
 from .training import train_detector
 
 
@@ -53,7 +53,6 @@ def train_azure(
     with TemporaryDirectory(prefix="training-input-", dir=out) as scratch:
         inputs = Path(scratch)
         dataset = inputs / "dataset"
-        weights = inputs / "checkpoint.pt"
         with azure_storage.artifact_container(connection=connection) as container:
             index = azure_storage.read_bytes(f"{previous}/files.json", container=container)
             for name in _indexed_files(json.loads(index)):
@@ -61,11 +60,5 @@ def train_azure(
                 path.parent.mkdir(parents=True, exist_ok=True)
                 azure_storage.download_file(f"{previous}/{name}", path, container=container)
             _validate_dataset_config(dataset)
-            try:
-                azure_storage.download_file(checkpoint, weights, container=container)
-            except FileNotFoundError:
-                cached = builtin_checkpoint(checkpoint)
-                if cached is None:
-                    raise
-                weights = cached
-        return train_detector(dataset, str(weights), epochs, out, report)
+            weights = stage_checkpoint(checkpoint, inputs / "checkpoint.pt", container)
+        return train_detector(dataset, weights, epochs, out, report)
