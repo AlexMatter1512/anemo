@@ -28,6 +28,7 @@
 	import { agentHref } from '#lib/agent-chat.svelte.js';
 	import { api, ApiError, isActive, jobLabel, projectUrl, readable } from '#lib/domain.js';
 	import type { Detail, Job, Project, Route, Video } from '#lib/domain.js';
+	import { settingsHref } from '#lib/settings.js';
 
 	let { project, projects, route }: { project: Project; projects: Project[]; route: Route } = $props();
 	const sections = [
@@ -217,7 +218,7 @@
 				</div>
 				<div class="flex shrink-0 items-center gap-2">
 					<Button href={`${resolve('/')}#project-name`} variant="outline" size="sm" class="hidden sm:inline-flex"><Plus /> New project</Button>
-					<Button href="/settings" rel="external" variant="outline" size="sm">Settings</Button>
+					<Button href={settingsHref()} variant="outline" size="sm">Settings</Button>
 					<Button variant="outline" size="icon-sm" aria-label="Toggle color theme" onclick={toggleMode}>
 						<Moon class="dark:hidden" /><Sun class="hidden dark:inline" />
 					</Button>

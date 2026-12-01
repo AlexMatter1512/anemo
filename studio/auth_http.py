@@ -9,7 +9,6 @@ from time import monotonic
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import psycopg
-from anemo_domain.store import Problem
 from anyio import CapacityLimiter
 from anyio.to_thread import run_sync
 from fastapi import APIRouter, HTTPException, Request
@@ -20,15 +19,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 import auth_pages
 import auth_repository as accounts
-import team_repository
 
 router = APIRouter(prefix="/auth", include_in_schema=False)
-settings_router = APIRouter(prefix="/settings", include_in_schema=False)
 signup_router = APIRouter(include_in_schema=False)
 log = logging.getLogger(__name__)
 
 SIGNUP_PATH = "/signup"
 SIGNUP_CREDENTIALS_PATH = "/signup/credentials"
+ADMIN_SETTINGS_PAGES = {"/settings/team", "/settings/agent"}
 AUTH_FORMS = {
     "/auth/setup", "/auth/setup/admin", "/auth/login", SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH,
 }
@@ -111,22 +109,18 @@ def _navigation(request: Request) -> bool:
     )
 
 
-async def _form_fields(request: Request, *, max_bytes: int, max_fields: int) -> list[tuple[str, str]]:
+async def _form(request: Request) -> dict[str, str]:
     if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/x-www-form-urlencoded":
         raise HTTPException(415, "Submit the authentication form.")
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > max_bytes:
+        if len(body) + len(chunk) > 4096:
             raise HTTPException(413, "The form is too large.")
         body.extend(chunk)
     try:
-        return parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=max_fields, errors="strict")
+        return dict(parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=4, errors="strict"))
     except ValueError:
         raise HTTPException(400, "The authentication form is invalid.") from None
-
-
-async def _form(request: Request) -> dict[str, str]:
-    return dict(await _form_fields(request, max_bytes=4096, max_fields=4))
 
 
 class AuthGate:
@@ -154,9 +148,7 @@ class AuthGate:
         path = scope["path"]
         method = scope["method"]
         origin = _origin(request)
-        auth_path = path.startswith(("/auth/", "/settings/")) or path in (
-            "/settings", SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH,
-        )
+        auth_path = path.startswith("/auth/") or path in (SIGNUP_PATH, SIGNUP_CREDENTIALS_PATH)
 
         async def send_private(message):
             if message["type"] == "http.response.start":
@@ -180,6 +172,10 @@ class AuthGate:
                 if user is None:
                     response = await self._sign_in_response(request)
                     await response(scope, receive, send_private)
+                    return
+                if user.role != "admin" and path.rstrip("/") in ADMIN_SETTINGS_PAGES:
+                    await JSONResponse({"detail": "Only the administrator can manage these settings."},
+                                       status_code=403)(scope, receive, send_private)
                     return
                 request.state.user = user
         except psycopg.Error as error:
@@ -282,58 +278,7 @@ async def login(request: Request):
 
 @router.get("/account")
 async def account_redirect():
-    return _redirect("/settings")
-
-
-@settings_router.get("")
-async def settings(request: Request):
-    user = request.state.user
-    return auth_pages.settings_page(user.username, can_manage_team=user.role == "admin")
-
-
-@settings_router.get("/team")
-async def team_settings(request: Request):
-    if request.state.user.role != "admin":
-        raise HTTPException(403, "Only the administrator can manage the team.")
-    return auth_pages.team_settings_page(**await run_in_threadpool(team_repository.team_settings))
-
-
-@settings_router.post("/team/{user_id}")
-async def save_team_policy(request: Request, user_id: str):
-    actor = request.state.user
-    if actor.role != "admin":
-        raise HTTPException(403, "Only the administrator can manage the team.")
-    fields = await _form_fields(request, max_bytes=16_384, max_fields=70)
-    limits = [value for field, value in fields if field == "daily_limit"]
-    limits_valid = len(limits) == 1 and limits[0].isascii() and limits[0].isdecimal() and len(limits[0]) <= 5
-    try:
-        if not limits_valid:
-            raise Problem(422, "Enter a whole number for the daily request limit.")
-        enabled_models = set()
-        for field, value in fields:
-            if field == "model":
-                provider, _, model = value.partition(":")
-                enabled_models.add((provider, model))
-        await run_in_threadpool(team_repository.save_policy, actor.id, user_id, int(limits[0]), enabled_models)
-    except Problem as error:
-        return auth_pages.team_settings_page(
-            **await run_in_threadpool(team_repository.team_settings),
-            error=str(error), status_code=error.status,
-        )
-    return _redirect("/settings/team")
-
-
-@router.post("/invitations")
-async def issue_invitation(request: Request):
-    user = request.state.user
-    try:
-        token = await run_in_threadpool(accounts.issue_invitation, user.id)
-    except accounts.AuthProblem as error:
-        raise HTTPException(error.status, str(error)) from None
-    return auth_pages.team_settings_page(
-        **await run_in_threadpool(team_repository.team_settings),
-        invite_url=f"{_origin(request)}{SIGNUP_PATH}#{token}", invite_token=token,
-    )
+    return _redirect("/settings/")
 
 
 @router.post("/logout")

@@ -1,12 +1,8 @@
-"""Self-contained authentication and team settings pages."""
+"""Self-contained authentication pages."""
 
-from datetime import UTC, datetime
 from html import escape
 
 from fastapi.responses import HTMLResponse
-
-from agent_configuration import MAX_DAILY_LIMIT, PROVIDERS
-
 
 STYLE = """
     :root {
@@ -54,7 +50,6 @@ STYLE = """
         border-radius: .875rem;
         background: var(--card);
     }
-    main.wide { width: min(100%, 56rem); }
     h1 { margin: .5rem 0 0; font-size: 1.5rem; line-height: 1.25; }
     p { margin: .65rem 0 0; color: var(--muted); }
     .brand { margin: 0; color: var(--primary); font-weight: 650; }
@@ -78,21 +73,6 @@ STYLE = """
     }
     .hint { margin-top: .25rem; font-size: .85rem; }
     form[hidden] { display: none; }
-    .invitation-fields { display: grid; gap: .75rem; margin-top: 1rem; }
-    .team-member {
-        margin-top: 1.25rem;
-        padding: 1rem;
-        border: 1px solid var(--border);
-        border-radius: .75rem;
-    }
-    .team-member h2 { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
-    .team-member h3 { margin: .75rem 0 .25rem; font-size: 1rem; }
-    .team-member details { margin-top: .75rem; }
-    .team-member details summary { cursor: pointer; }
-    .team-member ul { margin: 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
-    fieldset { margin: 0; padding: .5rem .75rem .75rem; min-width: 0; border: 1px solid var(--border); }
-    fieldset label { display: flex; align-items: baseline; gap: .45rem; overflow-wrap: anywhere; }
-    fieldset input { flex: 0 0 auto; }
     button {
         min-height: 2.75rem;
         padding: .45rem .75rem;
@@ -126,10 +106,8 @@ def _page(
     *,
     error: str = "",
     status_code: int = 200,
-    wide: bool = False,
 ) -> HTMLResponse:
     alert = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
-    main_class = ' class="wide"' if wide else ""
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en">
@@ -140,7 +118,7 @@ def _page(
     <style>{STYLE}</style>
 </head>
 <body>
-    <main{main_class}>
+    <main>
         <p class="brand">Anemo Studio</p>
         <h1>{escape(title)}</h1>
         <p>{escape(description)}</p>
@@ -246,126 +224,4 @@ def login_page(error: str = "", *, status_code: int = 200, next_path: str = "/")
 </form>""",
         error=error,
         status_code=status_code,
-    )
-
-
-def settings_page(username: str, *, can_manage_team: bool) -> HTMLResponse:
-    pages = ""
-    if can_manage_team:
-        pages = """<nav aria-label="Settings pages">
-    <ul>
-        <li><a href="/settings/agent">Agent providers</a></li>
-        <li><a href="/settings/team">Team</a></li>
-    </ul>
-</nav>"""
-
-    return _page(
-        "Settings",
-        f"You are signed in as {username}.",
-        f"""{pages}
-<form method="post" action="/auth/logout">
-    <button type="submit">Sign out</button>
-</form>
-<p><a href="/">Back to projects</a></p>""",
-    )
-
-
-def _activity_date(value: datetime | str | None) -> str:
-    if not value:
-        return "Date unavailable"
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value)
-        except ValueError:
-            return escape(value)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def _team_member(member: dict, models: list[dict]) -> str:
-    user_id = escape(member["id"], quote=True)
-    choices = []
-    for model in models:
-        provider, model_id = model["provider"], model["model"]
-        checked = " checked" if (provider, model_id) in member["enabled_models"] else ""
-        option = escape(f"{provider}:{model_id}", quote=True)
-        label = escape(f"{PROVIDERS[provider]} · {model_id}")
-        choices.append(
-            f'<label><input type="checkbox" name="model" value="{option}"{checked}> <span>{label}</span></label>'
-        )
-    fields = f"<fieldset><legend>Allowed models</legend>{''.join(choices)}</fieldset>" if choices else ""
-    jobs = "".join(
-        f'<li>{escape(job["kind"].replace("_", " "))} · {escape(job["status"])} · '
-        f'{escape(job["project"] or "No project")} · {_activity_date(job["created_at"])}</li>'
-        for job in member["jobs"]
-    ) or "<li>No recent video jobs</li>"
-    turns = "".join(
-        f'<li>{escape(PROVIDERS.get(turn["provider"], turn["provider"]))} · {escape(turn["model"])} · '
-        f'{escape(turn["status"])} · {escape(turn["project"])} · {_activity_date(turn["created_at"])}</li>'
-        for turn in member["turns"]
-    ) or "<li>No recent agent requests</li>"
-    return f"""<section class="team-member">
-    <h2>{escape(member["username"])}</h2>
-    <p>{escape(member["role"].capitalize())} · {member["job_count"]} video jobs ·
-        {member["used_today"]} agent requests today</p>
-    <details>
-        <summary>Recent work</summary>
-        <h3>Video jobs</h3>
-        <ul>{jobs}</ul>
-        <h3>Agent requests</h3>
-        <ul>{turns}</ul>
-    </details>
-    <form method="post" action="/settings/team/{user_id}">
-        <div>
-            <label for="limit-{user_id}">Agent requests per day</label>
-            <input id="limit-{user_id}" name="daily_limit" type="number" min="0" max="{MAX_DAILY_LIMIT}"
-                   step="1" value="{member["daily_limit"]}" required>
-        </div>
-        {fields}
-        <button type="submit">Save access</button>
-    </form>
-</section>"""
-
-
-def team_settings_page(
-    *,
-    members: list[dict],
-    models: list[dict],
-    legacy_jobs: int,
-    invite_url: str = "",
-    invite_token: str = "",
-    error: str = "",
-    status_code: int = 200,
-) -> HTMLResponse:
-    fields = ""
-    if invite_url and invite_token:
-        fields = f"""<div class="invitation-fields">
-    <div>
-        <label for="invite-link">Invite link</label>
-        <input id="invite-link" type="url" value="{escape(invite_url, quote=True)}" readonly>
-    </div>
-    <div>
-        <label for="invite-token">Invite token</label>
-        <input id="invite-token" value="{escape(invite_token, quote=True)}" readonly>
-    </div>
-</div>"""
-
-    sections = "".join(_team_member(member, models) for member in members)
-    history = f"<p>{legacy_jobs} older video jobs have no recorded user.</p>" if legacy_jobs else ""
-    return _page(
-        "Team",
-        "Manage invitations, activity, and agent access.",
-        f"""<p>Each invitation expires after 24 hours and creates one account.</p>
-<form method="post" action="/auth/invitations">
-    <button type="submit">Create invitation</button>
-</form>
-{fields}
-<p>Models from <a href="/settings/agent">Agent providers</a> need to be enabled per user. Daily limits reset at midnight UTC.</p>
-{sections}
-{history}
-<p><a href="/settings">Back to settings</a></p>""",
-        error=error,
-        status_code=status_code,
-        wide=True,
     )

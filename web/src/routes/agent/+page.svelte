@@ -6,6 +6,7 @@
 	import { agentHref, getAgentChat } from '#lib/agent-chat.svelte.js';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { settingsHref } from '#lib/settings.js';
 
 	const chat = getAgentChat();
 	const projectHref = $derived(chat.projectId
@@ -28,7 +29,7 @@
 			<Button href={projectHref} variant="ghost" size="sm">
 				<ArrowLeft aria-hidden="true" /> {chat.projectId ? 'Back to project' : 'All projects'}
 			</Button>
-			<Button href="/settings" rel="external" variant="outline" size="sm">Settings</Button>
+			<Button href={settingsHref()} variant="outline" size="sm">Settings</Button>
 		</div>
 	</header>
 	<main class="mx-auto grid max-w-5xl gap-5 px-4 py-6 sm:px-7 sm:py-9">

@@ -11,6 +11,7 @@
 	import ProjectWorkspace from '#lib/components/ProjectWorkspace.svelte';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import type { Project, Route, View } from '#lib/domain.js';
+	import { settingsHref } from '#lib/settings.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -122,7 +123,7 @@
 				Anemo Studio
 			</a>
 			<div class="flex items-center gap-2">
-				<Button href="/settings" rel="external" variant="outline" size="sm">Settings</Button>
+				<Button href={settingsHref()} variant="outline" size="sm">Settings</Button>
 				<Button variant="outline" size="sm" onclick={toggleMode}>
 					<span class="dark:hidden">Dark mode</span>
 					<span class="hidden dark:inline">Light mode</span>

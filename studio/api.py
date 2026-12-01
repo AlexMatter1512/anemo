@@ -13,8 +13,7 @@ import agent_configuration
 import agent_repository
 import auth_repository
 import job_repository
-from agent_provider_settings import router as agent_settings_router
-from auth_http import AuthGate, retire_service_worker, router as auth_router, settings_router, signup_router
+from auth_http import AuthGate, retire_service_worker, router as auth_router, signup_router
 from dispatch import dispatch_loop
 from project_repository import ProjectProblem, initialize_database
 from routers.agent import router as agent_router
@@ -29,6 +28,7 @@ from routers.jobs import router as jobs_router
 from routers.models import router as models_router
 from routers.projects import router as projects_router
 from routers.runs import router as runs_router
+from routers.settings import page_router as settings_page_router, router as settings_router
 from routers.training import router as training_router
 from routers.videos import router as videos_router
 
@@ -88,7 +88,7 @@ def health() -> dict[str, str]:
 
 app.include_router(auth_router)
 app.include_router(settings_router)
-app.include_router(agent_settings_router)
+app.include_router(settings_page_router)
 app.include_router(signup_router)
 app.add_api_route("/service-worker.js", retire_service_worker, methods=["GET"], include_in_schema=False)
 app.include_router(projects_router)

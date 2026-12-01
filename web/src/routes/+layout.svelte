@@ -17,6 +17,6 @@
 
 <ModeWatcher />
 {@render children()}
-{#if page.route.id !== '/agent'}
+{#if page.route.id !== '/agent' && !page.route.id?.startsWith('/settings')}
 	<FloatingAgent />
 {/if}
