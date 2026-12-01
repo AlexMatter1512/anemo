@@ -11,7 +11,10 @@ from project_repository import database
 
 logger = logging.getLogger(__name__)
 # Other job kinds need their build state handled alongside the job.
-SUPPORTED_JOB_KINDS = {"import", "analysis", "track", "train", "fish_sam", "fish_identify_track", *fish_builder.JOB_STAGES}
+SUPPORTED_JOB_KINDS = {
+    "import", "analysis", "track", "train", "video_motion", "fish_sam", "fish_identify_track",
+    *fish_builder.JOB_STAGES,
+}
 
 
 class JobConflict(Exception):
@@ -74,6 +77,22 @@ def retry_job(job_id: str) -> DictRow | None:
             raise JobConflict("Only failed or cancelled jobs can be retried.")
         if job["kind"] not in SUPPORTED_JOB_KINDS:
             raise JobConflict("Retry is not available for this job type.")
+
+        if job["kind"] == "video_motion":
+            params = json.loads(job["params"])
+            current = db.execute(
+                "SELECT 1 FROM videos WHERE id=%s AND status='ready' AND media_key=%s",
+                (job["video_id"], params["media"]),
+            ).fetchone()
+            if current is None:
+                raise JobConflict("The video changed. Run motion analysis on the current video.")
+            active = db.execute(
+                """SELECT 1 FROM jobs WHERE video_id=%s AND kind='video_motion'
+                   AND status IN ('queued','running') LIMIT 1""",
+                (job["video_id"],),
+            ).fetchone()
+            if active is not None:
+                raise JobConflict("Motion analysis is already running for this video.")
 
         queued = db.execute(
             """

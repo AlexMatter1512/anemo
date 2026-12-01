@@ -14,6 +14,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import azure_storage
+import video_motion
 
 logger = logging.getLogger(__name__)
 MAX_IMAGES = 12
@@ -176,12 +177,14 @@ class ProjectTools:
 
     def motion(self, video: dict, limit: int) -> dict:
         with database() as db:
-            builds = db.execute(
+            saved = video_motion.latest_motion_run(db, video["id"])
+            builds = [] if saved else db.execute(
                 """SELECT settings, tracks_key FROM fish_builds WHERE project_id = %s AND video_id = %s
                      AND (settings::jsonb->>'motion_key' IS NOT NULL OR
                           (settings::jsonb->>'workflow' IS DISTINCT FROM 'guided' AND tracks_key IS NOT NULL))
                    ORDER BY created_at DESC, id DESC LIMIT 8""", (self.project_id, video["id"]),
             ).fetchall()
+        intervals = _read_json(f"{saved['result_key']}/intervals.json")["intervals"] if saved else None
         for build in builds:
             settings = json.loads(build["settings"])
             if settings.get("workflow") == "guided":
@@ -193,26 +196,29 @@ class ProjectTools:
                 intervals = _read_json(build["tracks_key"]).get("intervals", [])
                 intervals = [interval for interval in intervals if interval.get("score") is not None]
                 if not intervals:
+                    intervals = None
                     continue
             else:
                 continue
-            ranked = sorted(intervals, key=lambda row: row["rank"])[:limit]
-            results = []
-            for row in ranked:
-                frame = row.get("peak_frame")
-                time = row.get("peak_time")
-                if frame is None or time is None:
-                    frame, time = row["start_frame"], row["start"]
-                if not isinstance(frame, int) or frame < 0 or not math.isfinite(time):
-                    raise ValueError("Invalid motion peak")
-                results.append({
-                    "rank": row["rank"], "start_frame": row["start_frame"], "end_frame": row["stop_frame"] - 1,
-                    "start_seconds": row["start"], "end_seconds": row["end"], "score": row["score"],
-                    "evidence": self._citation(video, frame, time),
-                })
-            self.citations.update((result["evidence"]["href"], result["evidence"]) for result in results)
-            return {"video": video["name"], "intervals": results}
-        return {"video": video["name"], "intervals": [], "note": "No saved motion analysis for this video."}
+            break
+        if intervals is None:
+            return {"video": video["name"], "intervals": [], "note": "No saved motion analysis for this video."}
+        ranked = sorted(intervals, key=lambda row: row["rank"])[:limit]
+        results = []
+        for row in ranked:
+            frame = row.get("peak_frame")
+            time = row.get("peak_time")
+            if frame is None or time is None:
+                frame, time = row["start_frame"], row["start"]
+            if not isinstance(frame, int) or frame < 0 or not math.isfinite(time):
+                raise ValueError("Invalid motion peak")
+            results.append({
+                "rank": row["rank"], "start_frame": row["start_frame"], "end_frame": row["stop_frame"] - 1,
+                "start_seconds": row["start"], "end_seconds": row["end"], "score": row["score"],
+                "evidence": self._citation(video, frame, time),
+            })
+        self.citations.update((result["evidence"]["href"], result["evidence"]) for result in results)
+        return {"video": video["name"], "intervals": results}
 
     def frames(self, video: dict, first: int, last: int, samples: int) -> tuple[dict, list[dict]]:
         video_id = video["id"]

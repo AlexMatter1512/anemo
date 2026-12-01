@@ -10,6 +10,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import IndexedVideoPlayer from './IndexedVideoPlayer.svelte';
 	import DetectionTimeline from './DetectionTimeline.svelte';
+	import VideoMotionAnalysis from './VideoMotionAnalysis.svelte';
 	import { resourceStatusClass } from './resource-ui.js';
 
 	let { detail, video, citedFrame, refresh, href }: {
@@ -175,7 +176,7 @@
 		<Button href={href({ view: 'jobs', video: '', build: '' })} variant="outline" size="sm" class="w-fit">View jobs</Button>
 	</Card.Root>
 {:else}
-	<div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_19rem]">
+	<div class="grid items-start gap-5 @min-[64rem]/workspace:grid-cols-[minmax(0,1fr)_19rem]">
 		<div class="grid min-w-0 gap-5">
 			<IndexedVideoPlayer {video} {manifest} bind:frame boxes={current?.boxes} bind:this={player} />
 			{#if manifestError}
@@ -184,6 +185,8 @@
 					<Button size="xs" variant="outline" onclick={() => (manifestRetry += 1)}>Retry timestamps</Button>
 				</div>
 			{/if}
+			<VideoMotionAnalysis {video} jobs={detail.jobs} {manifest} selected={frame}
+				seek={(index) => player?.seek(index)} {refresh} />
 			{#if currentRun}
 				<Card.Root class="gap-4 py-4">
 					<Card.Header class="px-4 sm:px-5">

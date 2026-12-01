@@ -319,6 +319,12 @@
 									{:else if details}
 										<p class="mt-1 text-xs text-muted-foreground">{details}</p>
 									{/if}
+									{#if video.has_motion_analysis || video.has_detection}
+										<div class="mt-2 flex flex-wrap gap-1">
+											{#if video.has_motion_analysis}<Badge variant="outline">Motion analysis</Badge>{/if}
+											{#if video.has_detection}<Badge variant="outline">Detection</Badge>{/if}
+										</div>
+									{/if}
 								</div>
 							</div>
 						</Table.Cell>

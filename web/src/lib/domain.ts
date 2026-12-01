@@ -11,6 +11,8 @@ export type Video = {
   created_at: string | null;
   job_id?: string | null;
   error?: string | null;
+  has_motion_analysis?: boolean;
+  has_detection?: boolean;
 };
 export type Model = {
   id: string;
@@ -167,6 +169,8 @@ export const readable = (value: string) =>
 export const jobLabel = (job: Job) =>
   job.kind === "fish_identify_track" && job.track_id
     ? "Identify Track " + job.track_id + " with BioCLIP"
+    : job.kind === "video_motion"
+    ? "Motion Analysis"
     : readable(job.kind);
 export function clock(seconds: number | null | undefined) {
   const value = Math.max(0, Math.floor(seconds || 0));

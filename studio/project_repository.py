@@ -50,13 +50,21 @@ def _project_videos(db: psycopg.Connection[DictRow], project_id: str) -> list[Di
     return db.execute(
         """
         SELECT video.id, video.project_id, video.name, video.status, video.width, video.height,
-               video.frame_count, video.duration, video.created_at, import_job.id AS job_id, import_job.error
+               video.frame_count, video.duration, video.created_at, import_job.id AS job_id, import_job.error,
+               COALESCE(saved_runs.has_motion_analysis, false) AS has_motion_analysis,
+               COALESCE(saved_runs.has_detection, false) AS has_detection
         FROM videos AS video
         LEFT JOIN LATERAL (
             SELECT id, error FROM jobs
             WHERE video_id=video.id AND project_id=video.project_id AND kind='import'
             ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1
         ) AS import_job ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT bool_or(kind IN ('video_motion','fish_motion')) AS has_motion_analysis,
+                   bool_or(kind IN ('analysis','fish_detect','fish_search')) AS has_detection
+            FROM jobs WHERE video_id=video.id AND project_id=video.project_id
+              AND status='completed' AND result_key IS NOT NULL
+        ) AS saved_runs ON TRUE
         WHERE video.project_id=%s
         ORDER BY video.created_at DESC NULLS LAST, video.id DESC
         """,

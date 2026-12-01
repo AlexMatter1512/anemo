@@ -15,6 +15,7 @@ from pydantic import BaseModel, StringConstraints
 import azure_storage
 import project_repository
 import source_storage
+import video_motion
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ class Video(BaseModel):
     created_at: str | None = None
     job_id: str | None = None
     error: str | None = None
+    has_motion_analysis: bool = False
+    has_detection: bool = False
 
 
 class ProjectVideoSource(BaseModel):
@@ -52,6 +55,19 @@ def list_videos(project_id: str) -> list[Video]:
     if records is None:
         raise HTTPException(404, "Project does not exist.")
     return [Video(**record) for record in records]
+
+
+@router.post("/api/videos/{video_id}/motion", status_code=202)
+def queue_motion(video_id: str, request: Request) -> dict:
+    job = video_motion.queue(video_id, user_id=request.state.user.id)
+    logger.info("Video motion analysis requested user_id=%s project_id=%s video_id=%s job_id=%s status=%s",
+                request.state.user.id, job["project_id"], video_id, job["id"], job["status"])
+    return project_repository.public_job(job, read_progress=False)
+
+
+@router.get("/api/videos/{video_id}/motion")
+def get_motion(video_id: str) -> dict:
+    return {"analysis": video_motion.timeline(video_id)}
 
 
 @router.post("/api/projects/{project_id}/videos/from-project", status_code=201,
