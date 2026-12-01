@@ -6,19 +6,7 @@ from anemo_domain import azure_storage
 from anemo_domain import store as s
 from cpu.indexed_media import open_indexed_media
 
-
-def _stage_checkpoint(key, destination, container):
-    from .assets import builtin_checkpoint
-
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        azure_storage.download_file(key, destination, container=container)
-        return str(destination)
-    except FileNotFoundError:
-        fallback = builtin_checkpoint(key)
-        if fallback is None:
-            raise
-        return str(fallback)
+from .checkpoint_cache import stage_checkpoint
 
 
 def _analyze_azure(params, out, report, *, connection):
@@ -45,7 +33,7 @@ def _analyze_azure(params, out, report, *, connection):
         for key in dict.fromkeys([selected, *ancestors]):
             if key is None:
                 continue
-            checkpoints[key] = _stage_checkpoint(key, out / "checkpoints" / f"{len(checkpoints)}.pt", container)
+            checkpoints[key] = stage_checkpoint(key, out / "checkpoints" / f"{len(checkpoints)}.pt", container)
 
         return analyze_indexed_frames(
             load_frames, read_frame, checkpoints.get(selected), params["confidence"], out, report,
@@ -81,7 +69,7 @@ def execute(spec, out, report):
             connection = azure_storage.connection_string()
             if connection:
                 with azure_storage.artifact_container(connection=connection) as container:
-                    settings["checkpoint"] = _stage_checkpoint(checkpoint, out / "weights" / "model.pt", container)
+                    settings["checkpoint"] = stage_checkpoint(checkpoint, out / "weights" / "model.pt", container)
             else:
                 settings["checkpoint"] = str(s.artifact(checkpoint))
         with open_indexed_media(params["media"]) as media:
