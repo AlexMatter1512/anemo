@@ -33,6 +33,47 @@ class ToolStreamTests(unittest.TestCase):
         self.assertEqual(tools, [])
         self.assertEqual(messages[-1], {"role": "user", "content": [{"type": "text", "text": prompt}, *images]})
 
+    def test_image_only_gemini_retries_an_unsolicited_streamed_tool_call(self):
+        image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,fixture"}}
+        prompt = "identify the specie from the pictures"
+        stream = BytesIO(
+            b'data: {"choices":[{"delta":{"content":"Checking tools"}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"id":"unexpected"}]}}]}\n\n'
+        )
+        stream.headers = {"Content-Type": "text/event-stream"}
+        fallback = BytesIO(b'{"choices":[{"message":{"content":"Species uncertain."}}]}')
+        updates = []
+        with patch.object(agent_chat._opener, "open", side_effect=[stream, fallback]) as open_response:
+            with patch.object(agent_chat.ProjectTools, "call") as call, self.assertLogs("agent_chat", "WARNING"):
+                answer, _ = agent_chat.respond(
+                    project_id="fixture", project_name="Fixture", provider="gemini", model="fixture",
+                    key="fixture", system_prompt="", recent=[], prompt=prompt, turn_id="fixture",
+                    enabled_tools=[], attached_images=[image], on_text=updates.append,
+                )
+        first, retry = [json.loads(item.args[0].data) for item in open_response.call_args_list]
+        self.assertTrue(first.pop("stream"))
+        self.assertEqual(first, retry)
+        self.assertEqual(retry["tool_choice"], "none")
+        self.assertNotIn("tools", retry)
+        self.assertEqual(retry["messages"][-1]["content"], [{"type": "text", "text": prompt}, image])
+        self.assertEqual(updates, ["Checking tools", ""])
+        self.assertEqual(answer, "Species uncertain.")
+        call.assert_not_called()
+
+    def test_image_only_retry_is_bounded_by_the_model_round_limit(self):
+        image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,fixture"}}
+        for round_limit, expected_calls in ((1, 1), (5, 2)):
+            with self.subTest(round_limit=round_limit):
+                with patch.object(agent_chat, "_completion", return_value={"tool_calls": [{}]}) as complete:
+                    with self.assertLogs("agent_chat", "WARNING"):
+                        with self.assertRaisesRegex(agent_chat.ProviderProblem, "instead of answering from the attached images"):
+                            agent_chat.respond(
+                                project_id="fixture", project_name="Fixture", provider="gemini", model="fixture",
+                                key="fixture", system_prompt="", recent=[], prompt="Identify", turn_id="fixture",
+                                enabled_tools=[], attached_images=[image], round_limit=round_limit,
+                            )
+                self.assertEqual(complete.call_count, expected_calls)
+
     def test_gemini_calls_without_unique_indices_preserve_ids_and_signature(self):
         first = {
             "id": "call_1", "type": "function",
