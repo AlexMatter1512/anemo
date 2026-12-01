@@ -31,8 +31,13 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push Studio and workers
+        env:
+          ANEMO_IMAGE_TAG: ${{ github.ref_name }}
         run: |
           docker buildx bake -f compose.yaml \
             --set '*.platform=linux/amd64' \
             --set '*.platform+=linux/arm64' \
+            --set 'studio.tags+=docker.io/alexmatter/anemo-studio:latest' \
+            --set 'worker-control.tags+=docker.io/alexmatter/anemo-worker-control:latest' \
+            --set 'worker-cpu.tags+=docker.io/alexmatter/anemo-worker-cpu:latest' \
             --push studio worker-control worker-cpu
