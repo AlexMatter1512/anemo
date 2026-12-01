@@ -1,0 +1,57 @@
+import json
+import unittest
+from io import BytesIO
+from time import monotonic
+from unittest.mock import patch
+
+import agent_chat
+
+
+def streamed_calls(*deltas):
+    events = [{"choices": [{"delta": {"tool_calls": calls}}]} for calls in deltas]
+    stream = BytesIO(b"".join(
+        b"data: " + json.dumps(event).encode() + b"\n\n" for event in events
+    ) + b"data: [DONE]\n\n")
+    return agent_chat._read_stream(stream, monotonic() + 10, lambda _: None)["tool_calls"]
+
+
+class ToolStreamTests(unittest.TestCase):
+    def test_gemini_calls_without_unique_indices_preserve_ids_and_signature(self):
+        first = {
+            "id": "call_1", "type": "function",
+            "function": {"name": "motion_intervals", "arguments": '{"video_id":"one"}'},
+            "extra_content": {"google": {"thought_signature": "fixture-signature"}},
+        }
+        second = {
+            "id": "call_2", "type": "function",
+            "function": {"name": "motion_intervals", "arguments": '{"video_id":"two"}'},
+        }
+        for index_fields in ({}, {"index": 0}):
+            with self.subTest(index_fields=index_fields):
+                result = streamed_calls([{**first, **index_fields}], [{**second, **index_fields}])
+                self.assertEqual(result, [first, second])
+
+    def test_openai_resolves_interleaved_fragments_in_index_order(self):
+        result = streamed_calls(
+            [{"index": 1, "id": "call_2", "function": {"name": "motion_intervals"}}],
+            [{"index": 0, "id": "call_1", "function": {"name": "list_videos"}}],
+            [{"index": 1, "function": {"arguments": '{"video_id":'}}],
+            [{"index": 0, "function": {"arguments": "{}"}}],
+            [{"index": 1, "function": {"arguments": '"one"}'}}],
+        )
+        self.assertEqual([call["id"] for call in result], ["call_1", "call_2"])
+        self.assertEqual([json.loads(call["function"]["arguments"]) for call in result], [{}, {"video_id": "one"}])
+
+    def test_unavailable_call_is_kept_out_of_provider_history(self):
+        tool_call = {"id": "call_1", "function": {"name": "missing_tool", "arguments": "{}"}}
+        with patch.object(agent_chat, "_completion", side_effect=[
+            {"tool_calls": [tool_call]}, {"content": "I can answer without that tool."}
+        ]) as complete, patch.object(agent_chat.ProjectTools, "call") as call:
+            with self.assertLogs("agent_chat", "WARNING"):
+                answer, _ = agent_chat.respond(
+                    project_id="fixture", project_name="Fixture", provider="gemini", model="fixture",
+                    key="fixture", system_prompt="", recent=[], prompt="Check the videos.", turn_id="fixture",
+                )
+        self.assertEqual(answer, "I can answer without that tool.")
+        call.assert_not_called()
+        self.assertFalse(any("tool_calls" in message for message in complete.call_args.args[3]))

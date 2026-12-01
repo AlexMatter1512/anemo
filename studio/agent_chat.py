@@ -43,9 +43,54 @@ class _NoRedirect(HTTPRedirectHandler):
 _opener = build_opener(_NoRedirect())
 
 
+def _merge_tool_delta(part: dict, calls: list[dict], by_id: dict[str, dict],
+                      by_index: dict[int, dict | None]) -> None:
+    index = part.get("index")
+    call_id = part.get("id")
+    if index is not None and (type(index) is not int or not 0 <= index < MAX_CALLS):
+        raise ProviderProblem("The model returned an invalid tool call.")
+    if call_id is not None and not isinstance(call_id, str):
+        raise ProviderProblem("The model returned an invalid tool call.")
+
+    # Gemini can emit distinct calls in separate events with no index or the same index.
+    # OpenAI continuation fragments normally carry an index but omit the ID.
+    call = by_id.get(call_id) if call_id else None
+    if call is None and index is not None:
+        indexed = by_index.get(index)
+        if not call_id and index in by_index and indexed is None:
+            raise ProviderProblem("The model returned an ambiguous tool call.")
+        if indexed is not None and (not call_id or not indexed.get("id")):
+            call = indexed
+    if call is None and not call_id and index is None:
+        if len(calls) != 1:
+            raise ProviderProblem("The model returned an ambiguous tool call.")
+        call = calls[0]
+    if call is None:
+        if len(calls) >= MAX_CALLS:
+            raise ProviderProblem("The agent exceeded the tool limit. Ask about a smaller part of the footage.")
+        call = {"type": "function", "function": {}}
+        calls.append(call)
+    if call_id:
+        by_id[call_id] = call
+        call["id"] = call_id
+    if index is not None:
+        by_index[index] = call if by_index.get(index, call) is call else None
+
+    for field in ("type", "extra_content"):
+        if part.get(field) is not None:
+            call[field] = part[field]
+    for field, value in (part.get("function") or {}).items():
+        if field in ("name", "arguments") and isinstance(value, str):
+            call["function"][field] = call["function"].get(field, "") + value
+        elif value is not None:
+            call["function"][field] = value
+
+
 def _read_stream(response, deadline: float, on_text: Callable[[str], None]) -> dict:
     content = ""
-    calls = {}
+    calls = []
+    calls_by_id = {}
+    calls_by_index = {}
     metadata = {}
     size = 0
     finished = False
@@ -79,23 +124,15 @@ def _read_stream(response, deadline: float, on_text: Callable[[str], None]) -> d
                 on_text(content)
         if "extra_content" in delta:
             metadata["extra_content"] = delta["extra_content"]
-        for position, part in enumerate(delta.get("tool_calls") or []):
-            index = part.get("index", position)
-            if not isinstance(index, int) or not 0 <= index < MAX_CALLS:
-                raise ProviderProblem("The model returned an invalid tool call.")
-            call = calls.setdefault(index, {"type": "function", "function": {}})
-            for field in ("id", "type", "extra_content"):
-                if part.get(field) is not None:
-                    call[field] = part[field]
-            for field, value in (part.get("function") or {}).items():
-                if field in ("name", "arguments") and isinstance(value, str):
-                    call["function"][field] = call["function"].get(field, "") + value
-                elif value is not None:
-                    call["function"][field] = value
+        for part in delta.get("tool_calls") or []:
+            _merge_tool_delta(part, calls, calls_by_id, calls_by_index)
     if not finished:
         raise ProviderProblem("The provider interrupted the response. Try again.")
     if calls:
-        metadata["tool_calls"] = [calls[index] for index in sorted(calls)]
+        indexed_calls = [call for _, call in sorted(calls_by_index.items()) if call is not None]
+        # A complete one-to-one index supplies OpenAI order. Otherwise use arrival order.
+        use_index = len(indexed_calls) == len({id(call) for call in indexed_calls}) == len(calls)
+        metadata["tool_calls"] = indexed_calls if use_index else calls
     return {"content": content or None, **metadata}
 
 
@@ -200,6 +237,7 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
     available_tools = TOOLS if enabled_tools is None else [
         tool for tool in TOOLS if tool["function"]["name"] in enabled_tools
     ]
+    offered_names = {tool["function"]["name"] for tool in available_tools}
     deadline = monotonic() + TIME_BUDGET
     for attempt in range(1, round_limit + 1):
         tools = available_tools if remaining_calls and attempt < round_limit else []
@@ -237,25 +275,46 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
             if preamble:
                 note(f"Model note: {preamble}")
 
-        # Preserve provider-specific tool call metadata such as Gemini thought signatures.
-        assistant = {"role": "assistant", "content": content, "tool_calls": calls}
-        if "extra_content" in message:
-            assistant["extra_content"] = message["extra_content"]
-        messages.append(assistant)
-        images = []
-        for index, call in enumerate(calls):
+        requests = []
+        for call in calls:
             try:
                 call_id = call["id"]
                 name = call["function"]["name"]
                 arguments = call["function"]["arguments"]
             except (TypeError, KeyError):
                 raise ProviderProblem("The model returned an invalid tool call.") from None
-            if not all(isinstance(value, str) for value in (call_id, name, arguments)):
+            if not call_id or not all(isinstance(value, str) for value in (call_id, name, arguments)):
                 raise ProviderProblem("The model returned an invalid tool call.")
-            if name in TOOL_NAMES and enabled_tools is not None and name not in enabled_tools:
-                result = {"error": "This video tool is disabled for this request."}
-            elif remaining_calls and monotonic() < deadline:
-                tool = {"id": f"{attempt}:{index}", "name": name if name in TOOL_NAMES else "unknown",
+            requests.append((call_id, name, arguments))
+
+        unavailable = [(index, name) for index, (_, name, _) in enumerate(requests) if name not in offered_names]
+        if unavailable:
+            for index, name in unavailable:
+                known = name in TOOL_NAMES
+                tool_activity.append({
+                    "id": f"{attempt}:{index}", "name": name if known else "unknown", "status": "failed",
+                    "detail": "This video tool is disabled for this request." if known else "Unknown video tool.",
+                })
+            publish()
+            logger.warning("Agent requested unavailable tools project_id=%s turn_id=%s provider=%s attempt=%s count=%s",
+                           project_id, turn_id, provider, attempt, len(unavailable))
+            remaining_calls = max(0, remaining_calls - len(requests))
+            # Keep the entire batch out of provider history so signed parallel calls stay together.
+            messages.append({"role": "user", "content": (
+                "The last request used an unavailable video tool. Use only the video tools listed for this step, "
+                "or answer from the evidence you already have."
+            )})
+            continue
+
+        # Preserve provider-specific tool call metadata such as Gemini thought signatures.
+        assistant = {"role": "assistant", "content": content, "tool_calls": calls}
+        if "extra_content" in message:
+            assistant["extra_content"] = message["extra_content"]
+        messages.append(assistant)
+        images = []
+        for index, (call_id, name, arguments) in enumerate(requests):
+            if remaining_calls and monotonic() < deadline:
+                tool = {"id": f"{attempt}:{index}", "name": name,
                         "status": "running", "detail": ""}
                 tool_activity.append(tool)
                 publish()
@@ -270,8 +329,7 @@ def respond(*, project_id: str, project_name: str, provider: str, model: str, ke
                 images.extend(frame_images)
                 remaining_calls -= 1
                 logger.info("Agent video tool finished project_id=%s turn_id=%s tool=%s outcome=%s",
-                            project_id, turn_id, name if name in TOOL_NAMES else "unknown",
-                            "unavailable" if "error" in result else "ok")
+                            project_id, turn_id, name, "unavailable" if "error" in result else "ok")
             else:
                 result = {"error": "The evidence limit was reached. Answer with the evidence already returned."}
             messages.append({"role": "tool", "tool_call_id": call_id, "content": json.dumps(result, allow_nan=False)})
