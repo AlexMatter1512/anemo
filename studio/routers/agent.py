@@ -62,6 +62,11 @@ def set_model(request: Request, chat_id: str, body: ChatModel) -> dict:
     return {"chat": agent_repository.change_model(request.state.user.id, chat_id, body.provider, body.model)}
 
 
+@router.get("/api/agent/chats/{chat_id}/turns/{request_id}")
+def turn_progress(request: Request, chat_id: str, request_id: UUID) -> dict:
+    return {"turn": agent_repository.turn_progress(request.state.user.id, chat_id, str(request_id))}
+
+
 @router.post("/api/agent/chats/{chat_id}/turns")
 def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
     user_id = request.state.user.id
@@ -75,6 +80,7 @@ def send(request: Request, chat_id: str, body: AgentRequest) -> dict:
             project_id=chat["project_id"], project_name=chat["project_name"],
             provider=turn["provider"], model=turn["model"],
             key=key, system_prompt=system_prompt, recent=recent, prompt=body.prompt, turn_id=turn["id"],
+            report=lambda activity: agent_repository.save_activity(user_id, chat_id, turn["id"], activity),
         )
     except agent_chat.ProviderProblem as error:
         status, answer, citations = "failed", str(error), []

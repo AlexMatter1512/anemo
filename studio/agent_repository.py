@@ -2,6 +2,7 @@
 
 import logging
 
+import psycopg
 from anemo_domain.store import Problem, database, uid
 from psycopg.types.json import Jsonb
 
@@ -9,7 +10,8 @@ import agent_configuration as configuration
 
 logger = logging.getLogger(__name__)
 ABANDONED = "The request was interrupted. You can try again."
-TURN_COLUMNS = "id, provider, model, prompt, answer, citations, status, created_at"
+TURN_COLUMNS = "id, provider, model, prompt, answer, citations, activity, status, created_at"
+IS_INTERRUPTED = "status = 'running' AND created_at <= statement_timestamp() - INTERVAL '5 minutes'"
 CHAT_COLUMNS = """c.id, c.project_id, p.name AS project_name, c.title, c.provider,
                   c.model, c.created_at, c.updated_at"""
 
@@ -43,6 +45,8 @@ def initialize_agent_history() -> None:
                 PRIMARY KEY (user_id, id)
             );
             ALTER TABLE studio_agent_turns ADD COLUMN IF NOT EXISTS chat_id TEXT REFERENCES studio_agent_chats(id);
+            ALTER TABLE studio_agent_turns ADD COLUMN IF NOT EXISTS activity JSONB NOT NULL
+                DEFAULT '{"thinking":[],"tools":[]}';
 
             WITH legacy AS (
                 SELECT DISTINCT ON (t.user_id, t.project_id)
@@ -148,17 +152,43 @@ def history(user_id: str, chat_id: str) -> tuple[dict, list[dict]]:
     with database() as db:
         chat = _chat(db, user_id, chat_id)
         rows = db.execute(
-            f"""SELECT {TURN_COLUMNS}, (
-                    status = 'running' AND created_at <= statement_timestamp() - INTERVAL '5 minutes'
-                ) AS interrupted
+            f"""SELECT {TURN_COLUMNS}, ({IS_INTERRUPTED}) AS interrupted
                 FROM studio_agent_turns WHERE chat_id = %s
                 ORDER BY created_at DESC, id DESC LIMIT 100""",
             (chat_id,),
         ).fetchall()
-    for row in rows:
-        if row.pop("interrupted"):
-            row.update(status="failed", answer=ABANDONED)
-    return chat, list(reversed(rows))
+    return chat, [_current_turn(row) for row in reversed(rows)]
+
+
+def _current_turn(row: dict) -> dict:
+    if row.pop("interrupted"):
+        row.update(status="failed", answer=ABANDONED)
+    return row
+
+
+def turn_progress(user_id: str, chat_id: str, turn_id: str) -> dict:
+    with database() as db:
+        row = db.execute(
+            f"""SELECT {TURN_COLUMNS}, ({IS_INTERRUPTED}) AS interrupted FROM studio_agent_turns
+                WHERE user_id = %s AND chat_id = %s AND id = %s""",
+            (user_id, chat_id, turn_id),
+        ).fetchone()
+    if row is None:
+        raise Problem(404, "Request does not exist.")
+    return _current_turn(row)
+
+
+def save_activity(user_id: str, chat_id: str, turn_id: str, activity: dict) -> None:
+    try:
+        with database(write=True) as db:
+            db.execute(
+                """UPDATE studio_agent_turns SET activity = %s
+                   WHERE user_id = %s AND chat_id = %s AND id = %s AND status = 'running'""",
+                (Jsonb(activity), user_id, chat_id, turn_id),
+            )
+    except psycopg.Error as error:
+        logger.warning("Agent progress update failed user_id=%s chat_id=%s turn_id=%s sqlstate=%s",
+                       user_id, chat_id, turn_id, error.sqlstate)
 
 
 def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
@@ -166,9 +196,8 @@ def begin(user_id: str, chat_id: str, turn_id: str, prompt: str):
         chat = _chat(db, user_id, chat_id)
         project_id, provider, model = chat["project_id"], chat["provider"], chat["model"]
         db.execute(
-            """UPDATE studio_agent_turns SET status = 'failed', answer = %s
-               WHERE user_id = %s AND status = 'running'
-                 AND created_at <= statement_timestamp() - INTERVAL '5 minutes'""",
+            f"""UPDATE studio_agent_turns SET status = 'failed', answer = %s
+                WHERE user_id = %s AND {IS_INTERRUPTED}""",
             (ABANDONED, user_id),
         )
         previous = db.execute(
