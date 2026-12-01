@@ -16,20 +16,19 @@
 	import { clock, readable } from '#lib/domain.js';
 	import AgentActivity from './AgentActivity.svelte';
 
-	let { changeProject, onFollowEvidence }: {
-		changeProject: (id: string) => void;
+	let { onFollowEvidence }: {
 		onFollowEvidence: () => void;
 	} = $props();
 
 	const chat = getAgentChat();
 	const conversation = $derived(chat.active);
-	const project = $derived(chat.projects.find(({ id }) => id === chat.projectId));
 	const model = $derived(chat.models.find((entry) => modelKey(entry) === chat.modelId));
 	const efforts = $derived(model?.reasoning_efforts ?? []);
 	const remaining = $derived(Math.max(0, chat.dailyLimit - chat.usedToday));
-	const canSend = $derived(Boolean(chat.loaded && project && model && remaining && conversation.loaded
-		&& conversation.draft.trim() && !conversation.loading && !conversation.sending && !chat.opening && !chat.modelSaving));
 	const lastTurn = $derived(conversation.turns.at(-1));
+	const canSend = $derived(Boolean(chat.loaded && chat.projectId && model && remaining && conversation.loaded
+		&& !conversation.readOnly && lastTurn?.status !== 'running' && conversation.draft.trim()
+		&& !conversation.loading && !conversation.sending && !chat.opening && !chat.modelSaving));
 	const scrollKey = $derived([
 		chat.currentChatId, lastTurn?.id, lastTurn?.status, lastTurn?.answer.length, conversation.sending
 	].join(':'));
@@ -172,6 +171,8 @@
 			{:else}
 				{#if conversation.loading}
 					<p role="status" class="text-sm text-muted-foreground">Loading conversation…</p>
+				{:else if conversation.readOnly}
+					<p class="text-sm text-muted-foreground">No messages yet.</p>
 				{:else}
 					<div class="mx-auto max-w-xl py-5">
 						<span class="mb-4 grid size-11 place-items-center rounded-xl border bg-primary/10 text-sidebar-primary" aria-hidden="true">
@@ -201,6 +202,9 @@
 		</div>
 	</div>
 
+	{#if conversation.readOnly}
+		<p class="shrink-0 border-t px-4 py-3 text-xs text-muted-foreground">Read-only chat from {conversation.summary?.owner_name}.</p>
+	{:else}
 	<div class="mx-auto w-full max-w-2xl shrink-0 px-3 pb-3">
 		<form bind:this={form} onsubmit={submit} class="min-w-0 rounded-xl border bg-card shadow-xs focus-within:ring-1 focus-within:ring-ring/40">
 			<label class="block">
@@ -215,19 +219,10 @@
 					class="block w-full resize-none bg-transparent px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground"
 				></textarea>
 			</label>
-			<div class="flex items-center gap-2 px-2.5 pb-2.5">
-				<label class="min-w-0 flex-1">
-					<span class="sr-only">Project</span>
-					<select class={selectClass} value={project?.id ?? ''} onchange={(event) => changeProject(event.currentTarget.value)} disabled={conversation.sending || !chat.projects.length}>
-						<option value="" disabled>{chat.loaded ? 'Select project' : 'Loading projects…'}</option>
-						{#each chat.projects as entry (entry.id)}
-							<option value={entry.id}>{entry.name}</option>
-						{/each}
-					</select>
-				</label>
+			<div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
 				<Popover.Root>
 					<Popover.Trigger
-						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-w-0 max-w-[48%] px-2 text-xs' })}
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-w-0 max-w-[80%] px-2 text-xs' })}
 						aria-label="Model and thinking effort"
 						disabled={conversation.sending || !chat.models.length}
 					>
@@ -268,13 +263,11 @@
 
 		{#if conversation.sendError || chat.modelSaveError}
 			<p role="alert" class="mt-2 text-xs text-destructive">{conversation.sendError || chat.modelSaveError}</p>
-		{:else if chat.projectError || chat.modelError}
+		{:else if chat.modelError}
 			<div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-				<p role="alert" class="text-destructive">{chat.projectError || chat.modelError}</p>
+				<p role="alert" class="text-destructive">{chat.modelError}</p>
 				<Button size="xs" variant="outline" onclick={() => chat.refreshCatalog()}>Retry</Button>
 			</div>
-		{:else if chat.loaded && !chat.projects.length}
-			<p class="mt-2 text-xs text-muted-foreground">Create a project to start a conversation.</p>
 		{:else if chat.loaded && !chat.models.length}
 			<p class="mt-2 text-xs text-muted-foreground">Ask your admin to enable an agent model for your account.</p>
 		{:else if chat.loaded && chat.projectId && !model}
@@ -286,6 +279,7 @@
 			</div>
 		{/if}
 	</div>
+	{/if}
 </div>
 
 <style>

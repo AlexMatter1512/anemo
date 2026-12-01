@@ -1,7 +1,6 @@
 <script lang="ts">
 	import './layout.css';
-	import { afterNavigate } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { ModeWatcher } from 'mode-watcher';
 	import { AgentChat, setAgentChat } from '#lib/agent-chat.svelte.js';
 	import { AgentSidebarState, dockBreakpoint, setAgentSidebar } from '#lib/agent-sidebar.svelte.js';
@@ -12,27 +11,18 @@
 	const sidebar = setAgentSidebar(new AgentSidebarState(chat));
 	let viewport = $state(dockBreakpoint);
 	const overlay = $derived(viewport < dockBreakpoint);
-
-	onMount(() => { chat.resume(); });
-
-	afterNavigate(({ from, to }) => {
-		if (!to || to.route.id !== '/' || to.url.searchParams.get('agent') !== '1') return;
-		const project = to.url.searchParams.get('project') ?? '';
-		const id = to.url.searchParams.get('chat') ?? '';
-		if (from?.url.searchParams.get('agent') === '1' && from.url.searchParams.get('chat') === id
-			&& (from.url.searchParams.get('project') ?? '') === project) return;
-		void sidebar.show(project, id);
-	});
+	const sidebarVisible = $derived(sidebar.open && page.route.id === '/' && Boolean(chat.projectId)
+		&& page.url.searchParams.get('project') === chat.projectId);
 </script>
 
 <svelte:window bind:innerWidth={viewport} />
 
 <ModeWatcher />
 <div class="flex min-h-dvh min-w-0">
-	<div class="@container/workspace min-w-0 flex-1" inert={sidebar.open && overlay}>
+	<div class="@container/workspace min-w-0 flex-1" inert={sidebarVisible && overlay}>
 		{@render children()}
 	</div>
-	{#if sidebar.open}
+	{#if sidebarVisible}
 		{#await import('#lib/components/AgentSidebar.svelte')}
 			<p class="sr-only" role="status">Loading Agent…</p>
 		{:then { default: Sidebar }}

@@ -19,7 +19,7 @@
 	<Button variant="outline" size="icon-sm" aria-label="New project" title="New project" aria-haspopup="dialog" disabled={!canCreate} onclick={onNewProject}>
 		<Plus aria-hidden="true" />
 	</Button>
-	<AgentToggle {projectId} />
+	{#if projectId}<AgentToggle />{/if}
 	<Button href={settingsHref()} variant="outline" size="icon-sm" aria-label="Settings" title="Settings">
 		<Settings aria-hidden="true" />
 	</Button>

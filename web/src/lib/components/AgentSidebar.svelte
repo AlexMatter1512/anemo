@@ -57,17 +57,12 @@
 
 	function toggleSection(next: typeof section) {
 		section = section === next ? undefined : next;
+		if (section === 'history' && chat.loaded) void chat.refreshChats();
 	}
 
 	function startNew() {
-		chat.startNew(chat.projectId);
+		chat.startNew();
 		section = undefined;
-	}
-
-	function changeProject(id: string) {
-		const draft = chat.currentChatId ? '' : chat.active.draft;
-		chat.startNew(id);
-		chat.active.draft = draft;
 	}
 
 	async function open(id: string) {
@@ -134,9 +129,11 @@
 			<Button size="icon-sm" variant="ghost" aria-label="New chat" title="New chat" onclick={startNew}>
 				<Plus aria-hidden="true" />
 			</Button>
-			<Button size="icon-sm" variant="ghost" aria-label="Tool settings" title="Tool settings" aria-expanded={section === 'tools'} aria-controls={section === 'tools' ? 'agent-tools' : undefined} onclick={() => toggleSection('tools')}>
-				<SlidersHorizontal aria-hidden="true" />
-			</Button>
+			{#if !chat.active.readOnly}
+				<Button size="icon-sm" variant="ghost" aria-label="Tool settings" title="Tool settings" aria-expanded={section === 'tools'} aria-controls={section === 'tools' ? 'agent-tools' : undefined} onclick={() => toggleSection('tools')}>
+					<SlidersHorizontal aria-hidden="true" />
+				</Button>
+			{/if}
 			<Button size="icon-sm" variant="ghost" aria-label="Close Agent" title="Close Agent" onclick={() => sidebar.close()}>
 				<X aria-hidden="true" />
 			</Button>
@@ -157,7 +154,9 @@
 						<li>
 							<button type="button" class="block w-full min-w-0 rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-accent" aria-current={item.id === chat.currentChatId ? 'true' : undefined} onclick={() => void open(item.id)}>
 								<span class="block truncate text-sm font-medium">{item.title || 'New chat'}</span>
-								<span class="block truncate text-xs text-muted-foreground">{item.project_name}</span>
+									{#if item.can_continue === false}
+										<span class="block truncate text-xs text-muted-foreground">{item.owner_name} · Read only</span>
+									{/if}
 							</button>
 						</li>
 					{/each}
@@ -166,7 +165,7 @@
 				<p class="px-2 text-xs text-muted-foreground">Your chats will appear here.</p>
 			{/if}
 		</section>
-	{:else if section === 'tools'}
+	{:else if section === 'tools' && !chat.active.readOnly}
 		<div id="agent-tools" class="max-h-[min(42dvh,18rem)] shrink-0 overflow-y-auto overscroll-contain border-b bg-muted/35 p-3">
 			<fieldset disabled={chat.active.sending} class="space-y-2 disabled:opacity-65">
 				<legend class="mb-1.5 text-sm font-medium">Allow Agent to use</legend>
@@ -180,12 +179,12 @@
 		</div>
 	{/if}
 
-	{#if chat.opening}
+	{#if chat.opening || (chat.loading && !chat.loaded)}
 		<p role="status" class="px-4 py-4 text-sm text-muted-foreground">Opening conversation…</p>
 	{:else}
 		{#if chat.openError}
 			<p role="alert" class="px-4 pt-3 text-xs text-destructive">{chat.openError}</p>
 		{/if}
-		<AgentPanel {changeProject} onFollowEvidence={followEvidence} />
+		<AgentPanel onFollowEvidence={followEvidence} />
 	{/if}
 </aside>

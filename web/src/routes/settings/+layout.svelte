@@ -7,7 +7,6 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Sun from '@lucide/svelte/icons/sun';
-	import AgentToggle from '#lib/components/AgentToggle.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { api, ApiError, errorText } from '#lib/domain.js';
 	import { setSettingsUser, settingsHref, settingsSections, type SettingsUser } from '#lib/settings.js';
@@ -64,7 +63,6 @@
 						{user.username}
 					</span>
 				{/if}
-				<AgentToggle />
 				<Button variant="outline" size="icon-sm" aria-label="Toggle color theme" onclick={toggleMode}>
 					<Moon class="dark:hidden" aria-hidden="true" /><Sun class="hidden dark:inline" aria-hidden="true" />
 				</Button>

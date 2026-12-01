@@ -8,7 +8,7 @@ export const maxAgentWidth = (viewport: number) => Math.min(720, Math.max(minAge
 export class AgentSidebarState {
 	open = $state(false);
 	width = $state(432);
-	#revision = 0;
+	#requestedChat = '';
 	#trigger: HTMLElement | undefined;
 	#chat: AgentChat;
 
@@ -16,30 +16,30 @@ export class AgentSidebarState {
 		this.#chat = chat;
 	}
 
-	toggle(projectId: string, trigger: HTMLElement) {
+	toggle(trigger: HTMLElement) {
 		if (this.open) this.close();
-		else void this.show(projectId, '', trigger);
+		else if (this.#chat.projectId) {
+			this.open = true;
+			this.#trigger = trigger;
+			void this.#chat.refreshCatalog();
+		}
 	}
 
-	async show(projectId = '', chatId = '', trigger?: HTMLElement) {
-		this.open = true;
-		if (trigger) this.#trigger = trigger;
-		const revision = ++this.#revision;
-		const loaded = this.#chat.loaded;
-		if (chatId) {
-			await Promise.all([this.#chat.open(chatId), this.#chat.load()]);
-		} else {
-			await this.#chat.load();
-			if (revision === this.#revision && projectId && this.#chat.projectId !== projectId) {
-				this.#chat.startNew(projectId);
-			}
+	setWorkspace(projectId: string, chatId: string) {
+		const changed = this.#chat.projectId !== projectId;
+		if (!changed && this.#requestedChat === chatId) return;
+		if (changed) {
+			this.open = Boolean(projectId);
+			this.#trigger = undefined;
+		} else if (projectId && chatId) {
+			this.open = true;
 		}
-		if (loaded && revision === this.#revision) void this.#chat.refreshCatalog();
+		this.#requestedChat = chatId;
+		void this.#chat.enterProject(projectId, chatId);
 	}
 
 	close(restoreFocus = true) {
 		this.open = false;
-		this.#revision += 1;
 		const trigger = this.#trigger;
 		if (restoreFocus && trigger) queueMicrotask(() => {
 			if (trigger.isConnected) trigger.focus({ preventScroll: true });

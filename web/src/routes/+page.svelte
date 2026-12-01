@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { onMount, untrack } from 'svelte';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import Film from '@lucide/svelte/icons/film';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -9,12 +10,15 @@
 	import ProjectWorkspace from '#lib/components/ProjectWorkspace.svelte';
 	import ResourceDialog from '#lib/components/ResourceDialog.svelte';
 	import WorkspaceActions from '#lib/components/WorkspaceActions.svelte';
+	import { legacyAgentHref } from '#lib/agent-chat.svelte.js';
+	import { getAgentSidebar } from '#lib/agent-sidebar.svelte.js';
 	import type { Project, Route, View } from '#lib/domain.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 
 	const createdDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
+	const sidebar = getAgentSidebar();
 	let projects = $state.raw<Project[] | null | undefined>(undefined);
 	let query = $state('');
 	let creating = $state(false);
@@ -62,6 +66,20 @@
 	onMount(() => {
 		mounted = true;
 		void loadProjects();
+		const params = page.url.searchParams;
+		const chatId = params.get('chat');
+		if (params.get('agent') === '1' && !params.get('project') && chatId) {
+			const original = page.url.href;
+			void legacyAgentHref('', chatId).then((href) => {
+				if (page.url.href === original) void goto(href, { replaceState: true });
+			});
+		}
+	});
+
+	$effect(() => {
+		const projectId = selectedProject?.id ?? '';
+		const chatId = projectId ? page.url.searchParams.get('chat') ?? '' : '';
+		untrack(() => sidebar.setWorkspace(projectId, chatId));
 	});
 
 	async function createProject(event: SubmitEvent) {

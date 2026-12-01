@@ -1,6 +1,6 @@
 import { resolve } from '$app/paths';
 import { createContext } from 'svelte';
-import { api, apiResponse, ApiError, errorText, type Project } from './domain.js';
+import { api, apiResponse, ApiError, errorText } from './domain.js';
 
 export type AgentModel = {
 	provider: 'openai' | 'gemini';
@@ -48,6 +48,8 @@ export type AgentChatSummary = AgentModel & {
 	id: string;
 	project_id: string;
 	project_name: string;
+	owner_name: string;
+	can_continue: boolean;
 	title: string;
 	created_at: string;
 	updated_at: string;
@@ -68,12 +70,23 @@ export const modelKey = ({ provider, model }: AgentModel) => `${provider}:${mode
 export const providerName = { openai: 'OpenAI', gemini: 'Gemini' };
 const chatPath = (id: string) => '/agent/chats/' + encodeURIComponent(id);
 const storedChatKey = 'anemo:agent:current';
+const projectQuery = (projectId: string) => '?' + new URLSearchParams({ project_id: projectId });
 
 export function agentHref(projectId = '', chatId = '') {
-	const query = new URLSearchParams({ agent: '1' });
+	const query = new URLSearchParams();
 	if (projectId) query.set('project', projectId);
 	if (chatId) query.set('chat', chatId);
-	return `${resolve('/')}?${query}`;
+	return query.size ? `${resolve('/')}?${query}` : resolve('/');
+}
+
+export async function legacyAgentHref(projectId: string, chatId: string) {
+	if (projectId || !chatId) return agentHref(projectId, chatId);
+	try {
+		const { chat } = await api<ChatDetail>(chatPath(chatId), 'GET', undefined, AbortSignal.timeout(10_000));
+		return agentHref(chat.project_id, chatId);
+	} catch {
+		return agentHref();
+	}
 }
 
 export function frameHref(citation: AgentCitation, projectId: string) {
@@ -86,7 +99,7 @@ export function frameHref(citation: AgentCitation, projectId: string) {
 }
 
 class Conversation {
-	projectId = $state('');
+	readonly projectId: string;
 	modelId = $state('');
 	reasoningEffort = $state('');
 	enabledTools = $state<AgentTool[]>(agentTools.map(({ id }) => id));
@@ -111,6 +124,7 @@ class Conversation {
 	}
 
 	get draft() { return this.#draft; }
+	get readOnly() { return this.summary?.can_continue === false; }
 
 	set draft(value: string) {
 		this.#draft = value;
@@ -133,11 +147,10 @@ class Conversation {
 
 	applySummary(summary: AgentChatSummary, expectedId?: string) {
 		if (!summary.id || (expectedId !== undefined && summary.id !== expectedId)
-			|| (this.projectId && summary.project_id !== this.projectId)) {
+			|| summary.project_id !== this.projectId) {
 			throw new Error('The saved conversation did not match the requested chat.');
 		}
 		this.summary = summary;
-		this.projectId = summary.project_id;
 		this.selectModel(modelKey(summary));
 		this.#onSummary(summary);
 	}
@@ -147,7 +160,9 @@ class Conversation {
 		if (!id || this.loading || this.sending || this.modelSaving) return;
 		this.loading = true;
 		try {
-			const { chat, turns } = await api<ChatDetail>(chatPath(id), 'GET', undefined, AbortSignal.timeout(10_000));
+			const { chat, turns } = await api<ChatDetail>(
+				chatPath(id) + projectQuery(this.projectId), 'GET', undefined, AbortSignal.timeout(10_000)
+			);
 			this.applySummary(chat, id);
 			this.turns = turns;
 			this.historyError = '';
@@ -218,32 +233,32 @@ async function streamTurn(id: string, request: AgentRequest, onRecord: (record: 
 	}
 }
 
-function storedChat() {
+function storedChat(projectId: string) {
 	try {
-		return sessionStorage.getItem(storedChatKey) ?? '';
+		return sessionStorage.getItem(`${storedChatKey}:${projectId}`) ?? sessionStorage.getItem(storedChatKey) ?? '';
 	} catch {
 		return '';
 	}
 }
 
-function rememberChat(id: string) {
+function rememberChat(projectId: string, id: string) {
+	if (!projectId) return;
 	try {
-		if (id) sessionStorage.setItem(storedChatKey, id);
-		else sessionStorage.removeItem(storedChatKey);
+		sessionStorage.setItem(`${storedChatKey}:${projectId}`, id);
+		sessionStorage.removeItem(storedChatKey);
 	} catch {
 		// Chat state remains available in the active app session.
 	}
 }
 
 export class AgentChat {
-	projects = $state.raw<Project[]>([]);
+	#projectId = $state('');
 	models = $state.raw<AgentModel[]>([]);
 	chats = $state.raw<AgentChatSummary[]>([]);
 	dailyLimit = $state(0);
 	usedToday = $state(0);
 	loading = $state(false);
 	loaded = $state(false);
-	projectError = $state('');
 	modelError = $state('');
 	chatsError = $state('');
 	opening = $state(false);
@@ -251,10 +266,11 @@ export class AgentChat {
 	active = $state.raw(new Conversation('', '', (summary) => this.#record(summary)));
 	#conversations = new Map<string, Conversation>();
 	#selection = 0;
+	#scope = 0;
 	#catalogRequest?: Promise<void>;
 	#loadRequest?: Promise<void>;
 
-	get projectId() { return this.active.projectId; }
+	get projectId() { return this.#projectId; }
 	get modelId() { return this.active.modelId; }
 	get current() { return this.active.summary; }
 	get currentChatId() { return this.current?.id ?? ''; }
@@ -262,6 +278,7 @@ export class AgentChat {
 	get modelSaveError() { return this.active.modelSaveError; }
 
 	#record(summary: AgentChatSummary) {
+		if (summary.project_id !== this.projectId) return;
 		this.chats = [...this.chats.filter(({ id }) => id !== summary.id), summary].sort(
 			(a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id),
 		);
@@ -272,40 +289,71 @@ export class AgentChat {
 		return this.models[0] ? modelKey(this.models[0]) : '';
 	}
 
-	startNew(projectId = this.projectId) {
+	#resetConversation() {
 		this.#selection += 1;
-		this.active = new Conversation(projectId, this.#modelOrDefault(this.modelId), (summary) => this.#record(summary));
+		this.active = new Conversation(this.projectId, this.#modelOrDefault(this.modelId), (summary) => this.#record(summary));
 		this.opening = false;
 		this.openError = '';
-		rememberChat('');
+	}
+
+	startNew() {
+		this.#resetConversation();
+		rememberChat(this.projectId, '');
+	}
+
+	async enterProject(projectId: string, chatId: string) {
+		if (projectId === this.projectId) {
+			if (projectId && chatId) await this.open(chatId);
+			return;
+		}
+		const remembered = projectId ? storedChat(projectId) : '';
+		const scope = ++this.#scope;
+		this.#projectId = projectId;
+		this.#resetConversation();
+		this.chats = [];
+		this.chatsError = '';
+		this.loaded = false;
+		this.loading = false;
+		this.#loadRequest = undefined;
+		if (!projectId) return;
+
+		const selection = this.#selection;
+		await this.load();
+		if (scope !== this.#scope || selection !== this.#selection) return;
+		const id = chatId || this.chats.find(({ id }) => id === remembered)?.id
+			|| this.chats.find(({ can_continue }) => can_continue)?.id;
+		if (id) await this.open(id);
 	}
 
 	async open(id: string) {
-		if (!id) return false;
+		const projectId = this.projectId;
+		if (!id || !projectId) return false;
 		if (this.currentChatId === id && !this.opening) return true;
 		const selection = ++this.#selection;
 		this.opening = true;
 		this.openError = '';
 		try {
 			let conversation = this.#conversations.get(id);
-			if (conversation) {
+			if (conversation?.projectId === projectId) {
 				void conversation.load(true);
 			} else {
-				const { chat, turns } = await api<ChatDetail>(chatPath(id), 'GET', undefined, AbortSignal.timeout(10_000));
+				const { chat, turns } = await api<ChatDetail>(
+					chatPath(id) + projectQuery(projectId), 'GET', undefined, AbortSignal.timeout(10_000)
+				);
 				if (selection !== this.#selection) return false;
-				conversation = new Conversation('', '', (summary) => this.#record(summary));
+				conversation = new Conversation(projectId, '', (summary) => this.#record(summary));
 				conversation.applySummary(chat, id);
 				conversation.turns = turns;
 				this.#conversations.set(id, conversation);
 			}
 			this.active = conversation;
-			rememberChat(id);
+			rememberChat(projectId, id);
 			return true;
 		} catch (error) {
 			if (selection === this.#selection) {
 				this.openError = errorText(error);
-				if (storedChat() === id && error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-					rememberChat('');
+				if (storedChat(projectId) === id && error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+					rememberChat(projectId, '');
 				}
 			}
 			return false;
@@ -314,41 +362,45 @@ export class AgentChat {
 		}
 	}
 
-	resume() {
-		if (storedChat()) void this.load();
-	}
-
 	load() {
+		if (!this.projectId) return Promise.resolve();
 		if (this.#loadRequest) return this.#loadRequest;
-		if (this.loaded && !this.projectError && !this.modelError && !this.chatsError) return Promise.resolve();
-		this.#loadRequest = this.#load().finally(() => { this.#loadRequest = undefined; });
-		return this.#loadRequest;
+		const scope = this.#scope;
+		const request = this.#load(scope).finally(() => {
+			if (scope === this.#scope) this.#loadRequest = undefined;
+		});
+		this.#loadRequest = request;
+		return request;
 	}
 
-	async #load() {
-		const resumeId = this.#selection === 0 ? storedChat() : '';
+	async #load(scope: number) {
 		this.loading = true;
 		try {
-			await Promise.all([this.refreshCatalog(), this.#refreshChats()]);
-			if (resumeId && this.#selection === 0) await this.open(resumeId);
-			this.loaded = true;
+			await Promise.all([this.refreshCatalog(), this.refreshChats()]);
+			if (scope === this.#scope) this.loaded = true;
 		} finally {
-			this.loading = false;
+			if (scope === this.#scope) this.loading = false;
 		}
 	}
 
-	async #refreshChats() {
+	async refreshChats() {
+		const projectId = this.projectId;
+		const scope = this.#scope;
+		if (!projectId) return;
 		try {
-			const { chats } = await api<{ chats: AgentChatSummary[] }>('/agent/chats', 'GET', undefined, AbortSignal.timeout(10_000));
-			this.chats = chats;
+			const { chats } = await api<{ chats: AgentChatSummary[] }>(
+				'/agent/chats' + projectQuery(projectId), 'GET', undefined, AbortSignal.timeout(10_000)
+			);
+			if (scope !== this.#scope) return;
+			this.chats = chats.filter((chat) => chat.project_id === projectId);
 			for (const { summary } of this.#conversations.values()) {
-				if (!summary) continue;
-				const updated = chats.find(({ id }) => id === summary.id);
+				if (!summary || summary.project_id !== projectId) continue;
+				const updated = this.chats.find(({ id }) => id === summary.id);
 				if (!updated || Date.parse(summary.updated_at) > Date.parse(updated.updated_at)) this.#record(summary);
 			}
 			this.chatsError = '';
 		} catch (error) {
-			this.chatsError = errorText(error);
+			if (scope === this.#scope) this.chatsError = errorText(error);
 		}
 	}
 
@@ -358,33 +410,24 @@ export class AgentChat {
 	}
 
 	async #refreshCatalog() {
-		const [projects, catalog] = await Promise.allSettled([
-			api<Project[]>('/projects', 'GET', undefined, AbortSignal.timeout(10_000)),
-			api<ModelCatalog>('/agent/models', 'GET', undefined, AbortSignal.timeout(10_000))
-		]);
-		if (projects.status === 'fulfilled') {
-			this.projects = projects.value;
-			this.projectError = '';
-		} else {
-			this.projectError = errorText(projects.reason);
-		}
-		if (catalog.status === 'fulfilled') {
-			this.models = catalog.value.models;
-			this.dailyLimit = catalog.value.daily_limit;
-			this.usedToday = catalog.value.used_today;
+		try {
+			const catalog = await api<ModelCatalog>('/agent/models', 'GET', undefined, AbortSignal.timeout(10_000));
+			this.models = catalog.models;
+			this.dailyLimit = catalog.daily_limit;
+			this.usedToday = catalog.used_today;
 			if (!this.current && !this.active.sending) {
 				this.active.selectModel(this.#modelOrDefault(this.modelId));
 			}
 			this.modelError = '';
-		} else {
-			this.modelError = errorText(catalog.reason);
+		} catch (error) {
+			this.modelError = errorText(error);
 		}
 	}
 
 	async changeModel(modelId: string) {
 		const conversation = this.active;
 		const model = this.models.find((entry) => modelKey(entry) === modelId);
-		if (!model || conversation.sending || conversation.modelSaving || conversation.loading) return false;
+		if (!model || conversation.readOnly || conversation.sending || conversation.modelSaving || conversation.loading) return false;
 		if (modelId === conversation.modelId) return true;
 		conversation.modelSaveError = '';
 		const id = conversation.summary?.id;
@@ -410,7 +453,8 @@ export class AgentChat {
 		const draft = conversation.draft;
 		const prompt = draft.trim();
 		const model = this.models.find((entry) => modelKey(entry) === conversation.modelId);
-		if (!prompt || !model || !conversation.projectId || conversation.sending || conversation.loading
+		if (!prompt || !model || conversation.readOnly || conversation.projectId !== this.projectId || !this.projectId
+			|| conversation.sending || conversation.loading
 			|| conversation.modelSaving || this.opening) return;
 		conversation.sending = true;
 		conversation.sendError = '';
@@ -430,7 +474,7 @@ export class AgentChat {
 				conversation.applySummary(chat);
 				id = chat.id;
 				this.#conversations.set(id, conversation);
-				if (this.active === conversation) rememberChat(id);
+				if (this.active === conversation) rememberChat(conversation.projectId, id);
 			}
 			const chatId = id;
 			const turn = await streamTurn(chatId, request, (record) => {
