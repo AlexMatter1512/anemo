@@ -75,7 +75,7 @@ So i felt like, stopping at a simple "upload and wait" page would not really acc
 
 My assumption was that underwater camera footage would mostly be long and boring. So i started brainstorming about a way to filter out those long boring moments quickly. The solution i came up with is "simple" motion detection.
 
-So [i read about background subtractors](https://medium.com/@siromermer/detecting-and-tracking-moving-objects-with-background-subtractors-using-opencv-f2ff7f94586f) and started validating my idea using a [notebook]([motion_detection.ipynb](https://anemo.alexmatter.com/?project=ee0674db4a74405a96aa8420135ab28b&view=docs)) (javascript is disabled to prevent sxss, it will work if you download it). Inside the notebook you can see I compared `total detected objects`, `avg contour area` and `total contour area` ending up choosing the latter.
+So [i read about background subtractors](https://medium.com/@siromermer/detecting-and-tracking-moving-objects-with-background-subtractors-using-opencv-f2ff7f94586f) and started validating my idea using a [notebook](https://anemo.alexmatter.com/?project=ee0674db4a74405a96aa8420135ab28b&view=docs) (javascript is disabled to prevent sxss, it will work if you download it). Inside the notebook you can see I compared `total detected objects`, `avg contour area` and `total contour area` ending up choosing the latter.
 
 Then I applied some simple signal filters, found a "quiet" baseline and ranked the top motion ranges. 
 
