@@ -128,3 +128,12 @@
 		@apply font-sans;
 	}
 }
+
+@layer components {
+	.video-frame {
+		/* Size the image and its annotation area together. */
+		width: min(100%, calc(65dvh * var(--video-aspect-ratio)));
+		aspect-ratio: var(--video-aspect-ratio);
+		margin-inline: auto;
+	}
+}

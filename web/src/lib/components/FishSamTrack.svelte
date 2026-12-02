@@ -414,7 +414,8 @@
 							: 'Click or tap near the fish in the paused image to place an Exclude point.'}
 					</p>
 				</div>
-				<div class="relative overflow-hidden rounded-md ring-1 ring-border" style:aspect-ratio={manifest ? `${manifest.width} / ${manifest.height}` : undefined}>
+				<div class="relative overflow-hidden rounded-md ring-1 ring-border" class:video-frame={manifest !== null}
+					style:--video-aspect-ratio={manifest ? manifest.width / manifest.height : undefined}>
 					{#if manifest}
 						<video bind:this={preview} src={source + '/preview'} preload="metadata" muted playsinline aria-hidden="true"
 							class="absolute inset-0 size-full object-contain" style:visibility={showPreview ? 'visible' : 'hidden'}

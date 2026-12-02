@@ -275,7 +275,7 @@
 		{#if count}
 			<div bind:this={inspector} role="region" aria-label={'Timeline frame ' + (selected + 1)} tabindex="-1"
 				class="grid content-start gap-2 rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
-				<div class="relative overflow-hidden rounded-lg border bg-slate-950" style:aspect-ratio={`${width} / ${height}`}>
+				<div class="video-frame relative overflow-hidden rounded-lg bg-slate-950 ring-1 ring-border" style:--video-aspect-ratio={width / height}>
 					<video bind:this={preview} src={media(video.id) + '/preview'} preload="metadata" muted playsinline aria-hidden="true"
 						class="absolute inset-0 size-full object-contain" style:visibility={showPreview ? 'visible' : 'hidden'}
 						onloadeddata={(event) => presentPreview(event.currentTarget, event.currentTarget.currentTime)}

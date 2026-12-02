@@ -251,7 +251,7 @@
 
 <section aria-label="Video player" class="overflow-hidden rounded-xl border bg-card shadow-xs">
 	<div class="grid place-items-center bg-slate-950">
-		<div class="relative w-full overflow-hidden" style:aspect-ratio={`${width} / ${height}`}>
+		<div class="video-frame relative overflow-hidden" style:--video-aspect-ratio={width / height}>
 			<video
 				bind:this={preview}
 				src={`${mediaUrl}/preview`}
