@@ -6,6 +6,7 @@
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Database from '@lucide/svelte/icons/database';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import Film from '@lucide/svelte/icons/film';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
@@ -14,6 +15,7 @@
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import Workflow from '@lucide/svelte/icons/workflow';
 	import FishWorkspace from '#lib/components/FishWorkspace.svelte';
+	import ProjectDocs from '#lib/components/ProjectDocs.svelte';
 	import Resources from '#lib/components/Resources.svelte';
 	import VideoDesk from '#lib/components/VideoDesk.svelte';
 	import VideoLibrary from '#lib/components/VideoLibrary.svelte';
@@ -37,11 +39,12 @@
 		{ view: 'videos', label: 'Video library', icon: Film },
 		{ view: 'datasets', label: 'Datasets', icon: Database },
 		{ view: 'models', label: 'Model registry', icon: Boxes },
+		{ view: 'docs', label: 'Docs', icon: FileText },
 		{ view: 'jobs', label: 'Job queue', icon: Workflow }
 	] as const;
 	const pageTitles = {
 		overview: 'Project overview', videos: 'Video library', video: 'Video workspace',
-		datasets: 'Datasets', models: 'Model registry', jobs: 'Job queue'
+		datasets: 'Datasets', models: 'Model registry', docs: 'Docs', jobs: 'Job queue'
 	};
 	const sidebarPreference = 'anemo:workspace:sidebar-collapsed';
 	const navButton = 'relative h-10 w-full gap-2.5 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-primary';
@@ -310,6 +313,8 @@
 						{/each}
 					</Card.Content>
 				</Card.Root>
+			{:else if route.view === 'docs'}
+				<ProjectDocs projectId={project.id} />
 			{:else if loading || !detail}
 				<p role="status" class="text-sm text-muted-foreground">Loading workspace…</p>
 			{:else if route.view === 'video'}

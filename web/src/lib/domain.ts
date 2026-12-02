@@ -209,7 +209,7 @@ export const classColor = (index: number) =>
     Math.abs(index) % 6
   ];
 export type View =
-  "overview" | "videos" | "datasets" | "models" | "jobs" | "video";
+  "overview" | "videos" | "datasets" | "models" | "docs" | "jobs" | "video";
 export type Route = {
   project: string;
   view: View;

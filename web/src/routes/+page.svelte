@@ -26,7 +26,7 @@
 	let submitting = $state(false);
 	let formError = $state<{ message: string; invalidName: boolean } | null>(null);
 	let mounted = $state(false);
-	const views: View[] = ['overview', 'videos', 'video', 'datasets', 'models', 'jobs'];
+	const views: View[] = ['overview', 'videos', 'video', 'datasets', 'models', 'docs', 'jobs'];
 	const route = $derived.by((): Route => {
 		const query = mounted ? page.url.searchParams : null;
 		const view = query?.get('view') as View | null | undefined;

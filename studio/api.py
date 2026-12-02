@@ -22,6 +22,7 @@ from project_repository import ProjectProblem, initialize_database
 from routers.agent import router as agent_router
 from routers.annotations import router as annotations_router
 from routers.datasets import router as datasets_router
+from routers.documents import router as documents_router
 from routers.fish import router as fish_router
 from routers.fish_media import router as fish_media_router
 from routers.fish_review import router as fish_review_router
@@ -138,6 +139,7 @@ app.include_router(projects_router)
 app.include_router(agent_router)
 app.include_router(annotations_router)
 app.include_router(datasets_router)
+app.include_router(documents_router)
 app.include_router(fish_router)
 app.include_router(fish_media_router)
 app.include_router(fish_review_router)

@@ -2,13 +2,13 @@
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from azure.core import MatchConditions
 from azure.core.exceptions import AzureError, ResourceNotFoundError
-from azure.storage.blob import BlobClient, ContentSettings
+from azure.storage.blob import BlobClient, ContainerClient, ContentSettings
 
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 
@@ -17,13 +17,23 @@ class StorageError(RuntimeError):
     pass
 
 
-def blob_client(key: str, **options) -> BlobClient:
+def _storage_configuration() -> tuple[str, str]:
     connection = os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
     if not connection:
         raise StorageError("Video storage is not configured.")
+    return connection, os.environ.get("STUDIO_AZURE_CONTAINER") or "anemo"
+
+
+def container_client() -> ContainerClient:
+    connection, container = _storage_configuration()
+    return ContainerClient.from_connection_string(connection, container_name=container, logging_enable=False)
+
+
+def blob_client(key: str, **options) -> BlobClient:
+    connection, container = _storage_configuration()
     return BlobClient.from_connection_string(
         connection,
-        container_name=os.environ.get("STUDIO_AZURE_CONTAINER") or "anemo",
+        container_name=container,
         blob_name=key,
         logging_enable=False,
         **options,
@@ -77,6 +87,7 @@ class BlobDownload:
     _blob: BlobClient
     size: int
     _etag: str
+    metadata: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def etag(self) -> str:
@@ -111,4 +122,4 @@ def open_blob(key: str) -> Iterator[BlobDownload]:
             properties = blob.get_blob_properties()
         if properties.size is None or not properties.etag:
             raise StorageError("Could not read the artifact's size or ETag from storage.")
-        yield BlobDownload(blob, properties.size, properties.etag)
+        yield BlobDownload(blob, properties.size, properties.etag, properties.metadata or {})
