@@ -28,7 +28,7 @@ Files are persisted using Azure blob storage, metadata is persisted on a postgre
 > Use any stack and any tools you like.
 
 The frontend is written using [SvelteKit](https://svelte.dev/docs/kit/introduction) and compiled as an installable PWA and served by the backend.
-The backend is written in python with [FastAPI](https://fastapi.tiangolo.com/.
+The backend is written in python with [FastAPI](https://fastapi.tiangolo.com/).
 The jobs are handled by [Temporal](https://temporal.io/), with workers written in python too.
 
 > ## Be creative
